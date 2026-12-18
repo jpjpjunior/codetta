@@ -34,6 +34,11 @@ def test_text_is_gzipped_media_is_not(tmp_path):
         assert js.headers.get("x-content-type-options") == "nosniff"
     assert not gzip_worthy("/static/fonts/schibsted-grotesk.woff2") and not gzip_worthy("/api/art")
     assert gzip_worthy("/api/browse") and gzip_worthy("/static/app.css")
+    assert gzip_worthy("/rest/getArtists") and gzip_worthy("/rest/search3.view") and gzip_worthy("/rest/getGenres")
+    for skipped in ("/rest/stream", "/rest/stream.view", "/rest/download", "/rest/getCoverArt",
+                    "/rest/getCoverArt.view", "/rest/getAvatar", "/api/motion/video",
+                    "/api/files/zip", "/api/folders/zip", "/api/artists/picture", "/api/mixes/daily/cover"):
+        assert not gzip_worthy(skipped), skipped
 
 
 def test_folder_reopens_from_memory_but_sees_every_change(tmp_path):

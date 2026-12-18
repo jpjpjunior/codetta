@@ -234,6 +234,7 @@ class Catalog:
         self.albums: dict[str, Album] = {}
         self.artists: dict[str, Artist] = {}
         self._artist_seen: dict[str, set[str]] = {}
+        self._all_sorted: tuple[list[Artist], list[Album], list[Song]] | None = None
         self.built = time.time()
         for path, size, mtime, track in rows:
             if track.get("error"):
@@ -425,7 +426,15 @@ class Catalog:
         """What matches every word, the closest names first: "Drake" puts Drake before "Birdman feat.
         Drake & Lil Wayne". Apps (and voice skills like AskNavidrome) often take the first result."""
         words = sfold(query.replace('"', " ")).split()
-        hit = (lambda text: all(w in text for w in words)) if words else (lambda text: True)
+        if not words:
+            if self._all_sorted is None:
+                self._all_sorted = (
+                    sorted((r for r in self.artists.values() if r.albums or r.appears), key=lambda r: sfold(r.name)),
+                    sorted(self.albums.values(), key=lambda a: (sfold(a.artist), sfold(a.name))),
+                    sorted(self.songs.values(), key=lambda s: s.path),
+                )
+            return self._all_sorted
+        hit = lambda text: all(w in text for w in words)
         wanted = " ".join(words)
 
         def close(name: str) -> int:  # 0 the same name, 1 starts with it, 2 has it as words, 3 the rest
@@ -612,14 +621,17 @@ class CatalogCache:
     Only the very first build makes a request wait; later rebuilds run on a background thread
     while requests keep getting the previous catalogue."""
 
-    def __init__(self, rows, signature, every: float = 5.0, on_build=None, added=None) -> None:
+    def __init__(self, rows, signature, every: float = 5.0, on_build=None, added=None,
+                 scanning=None, scan_every: float = 30.0) -> None:
         """``added``: a function giving path -> when it was added (core/added.py), read on every rebuild."""
         self.rows, self.signature, self.every, self.on_build, self.added = rows, signature, every, on_build, added
+        self.scanning, self.scan_every = scanning, scan_every
         self._catalog: Catalog | None = None
         self._sig = None
         self._checked = 0.0
         self._building = False
         self._lock = threading.Lock()
+        self._init_lock = threading.Lock()
 
     def _build(self, sig) -> Catalog | None:
         try:
@@ -639,16 +651,24 @@ class CatalogCache:
         return cat
 
     def get(self) -> Catalog:
+        interval = self.scan_every if (self.scanning is not None and self.scanning()) else self.every
         with self._lock:
             cat, now = self._catalog, time.monotonic()
-            due = cat is not None and not self._building and now - self._checked > self.every
+            due = cat is not None and not self._building and now - self._checked > interval
             if due:
                 self._checked = now
         if cat is None:
-            built = self._build(self.signature())
-            if built is None:
-                raise SubsonicError(0, "Codetta couldn't read the library for music apps. The server log has the details.")
-            return built
+            with self._init_lock:
+                with self._lock:
+                    cat = self._catalog
+                if cat is None:
+                    built = self._build(self.signature())
+                    if built is None:
+                        raise SubsonicError(0, "Codetta couldn't read the library for music apps. The server log has the details.")
+                    with self._lock:
+                        self._checked = time.monotonic()
+                    return built
+                return cat
         if due:
             sig = self.signature()
             if sig != self._sig:
