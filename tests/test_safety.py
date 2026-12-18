@@ -656,12 +656,12 @@ def test_a_case_only_rename_that_fails_half_way_can_still_be_undone(batch_client
     c, music = batch_client
     real, calls = tools.apply_moves, []
 
-    def second_step_fails_for_one_file(resolve, moves):
+    def second_step_fails_for_one_file(resolve, moves, **kwargs):
         calls.append(moves)
         if len(calls) == 2:  # from the temporary name to the new one: the disk says no for 01.flac
             stuck = moves[0]
-            return [MoveResult(stuck.src, stuck.dst, ok=False, error="Input/output error"), *real(resolve, moves[1:])]
-        return real(resolve, moves)
+            return [MoveResult(stuck.src, stuck.dst, ok=False, error="Input/output error"), *real(resolve, moves[1:], **kwargs)]
+        return real(resolve, moves, **kwargs)
 
     monkeypatch.setattr(tools, "apply_moves", second_step_fails_for_one_file)
     r = c.post("/api/folders/rename", json={"path": "Artist/Album", "name": "ALBUM"}).json()
