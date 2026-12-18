@@ -290,9 +290,9 @@ def register(app, shared) -> None:
             return out
         raise SubsonicError(NOT_FOUND, "Folder not found")
 
-    def albums_list(cat, params: dict, marks) -> list:
+    def albums_list(cat, params: dict, marks, keep=None) -> list:
         kind = params.get("type", "alphabeticalByName")
-        albums = list(cat.albums.values())
+        albums = [a for a in cat.albums.values() if keep is None or keep(a)]
         amarks = marks.get("a", {})
         if kind == "random":
             random.shuffle(albums)
@@ -324,12 +324,13 @@ def register(app, shared) -> None:
     def song_genres(s) -> list[str]:
         return _split(_all(s.track.get("tags") or {}, "genre"))
 
-    def random_songs(cat, params: dict, marks) -> list:
+    def random_songs(cat, params: dict, marks, keep=None) -> list:
         genre = genre_key(params.get("genre", "")) if params.get("genre", "").strip() else ""
         years = "fromYear" in params or "toYear" in params
         lo, hi = number(params, "fromYear", 0, 9999), number(params, "toYear", 9999, 9999)
         pool = [s for s in cat.songs.values()
-                if (not genre or any(genre_key(g) == genre for g in song_genres(s)))
+                if (keep is None or keep(s))
+                and (not genre or any(genre_key(g) == genre for g in song_genres(s)))
                 and (not years or ((yr := _year(s.track.get("tags") or {})) and lo <= yr <= hi))]
         size = number(params, "size", 10)
         return [cat.song_out(s, marks) for s in random.sample(pool, min(size, len(pool)))]
@@ -585,8 +586,46 @@ def register(app, shared) -> None:
             return {"license": {"valid": True}}
         if m == "getOpenSubsonicExtensions":
             return {"openSubsonicExtensions": EXTENSIONS}
+        def music_folders() -> list[tuple[int, str, str]]:
+            """Music folders as ``(id, name, root_rel)``: ``Music`` is always 1 (single-library
+            installs and any loose top-level folders), and each mounted/linked library gets a
+            stable positive 32-bit ID derived from its name so clients don't jump libraries when
+            other mounts or loose folders appear."""
+            own = sorted(f["name"] for f in library.own_folders() if not is_special(f["name"]))
+            if not own:
+                return [(1, "Music", "")]
+            own_set = set(own)
+            try:
+                has_loose = any(f not in own_set and not is_special(f) for f in library.list_folder("").folders)
+            except (LibraryPathError, OSError):
+                has_loose = False
+            out: list[tuple[int, str, str]] = [(1, "Music", "")] if has_loose else []
+            used = {1}
+            for name in own:
+                fid = 2 + (int.from_bytes(hashlib.blake2b(name.encode("utf-8"), digest_size=4).digest(), "big") % 0x7FFF_FFFD)
+                while fid in used:
+                    fid = 2 + ((fid - 1) % 0x7FFF_FFFD)
+                used.add(fid)
+                out.append((fid, name, name))
+            return out
+
+        def folder_scope() -> tuple[str | None, set[str]]:
+            """Return ``(chosen_root_rel, mounted_names)`` for ``musicFolderId``, or ``(None, set())`` when unfiltered."""
+            raw_fid = str(params.get("musicFolderId", "")).strip()
+            if raw_fid == "":
+                return None, set()
+            folders = music_folders()
+            try:
+                want_id = int(raw_fid)
+            except ValueError:
+                raise SubsonicError(NOT_FOUND, "Music folder not found") from None
+            chosen = next((rel for fid, _, rel in folders if fid == want_id), None)
+            if chosen is None:
+                raise SubsonicError(NOT_FOUND, "Music folder not found")
+            return chosen, {rel for _, _, rel in folders if rel}
+
         if m == "getMusicFolders":
-            return {"musicFolders": {"musicFolder": [{"id": 1, "name": "Music"}]}}
+            return {"musicFolders": {"musicFolder": [{"id": fid, "name": name} for fid, name, _ in music_folders()]}}
         if m in ("getInternetRadioStations", "getPodcasts", "getNewestPodcasts", "getShares"):
             key = {"getInternetRadioStations": "internetRadioStations", "getPodcasts": "podcasts",
                    "getNewestPodcasts": "newestPodcasts", "getShares": "shares"}[m]
@@ -597,7 +636,7 @@ def register(app, shared) -> None:
                              "adminRole": owner, "settingsRole": owner, "downloadRole": True, "uploadRole": False,
                              "playlistRole": True, "coverArtRole": True, "commentRole": False, "podcastRole": False,
                              "streamRole": True, "jukeboxRole": False, "shareRole": False, "videoConversionRole": False,
-                             "folder": [1]}}
+                             "folder": [fid for fid, _, _ in music_folders()]}}
         if m in ("getScanStatus", "startScan"):
             if m == "startScan":
                 if current_person.get() is not None:
@@ -616,23 +655,26 @@ def register(app, shared) -> None:
 
         cat = cache.get()
         if m == "getIndexes":
+            scope, own_set = folder_scope()
+            if scope is not None:
+                roots = [scope]
+            else:
+                folders = music_folders()
+                own_set = {rel for _, _, rel in folders if rel}
+                roots = [rel for _, _, rel in folders]
             modified = int(cat.built * 1000)
             out = {"lastModified": modified, "ignoredArticles": IGNORED_ARTICLES}
             if number(params, "ifModifiedSince", 0, 2**63) < modified:
-                own = {f["name"] for f in library.own_folders()}
                 entries: list[tuple[str, str]] = []
-                for f in library.list_folder("").folders:
-                    if is_special(f):
+                for base in roots:
+                    try:
+                        listing = library.list_folder(base).folders
+                    except (LibraryPathError, OSError):
                         continue
-                    if f in own:
-                        try:
-                            for sub in library.list_folder(f).folders:
-                                if not is_special(sub):
-                                    entries.append((sub, sub.rsplit("/", 1)[-1]))
-                        except (LibraryPathError, OSError):
+                    for f in listing:
+                        if is_special(f) or (base == "" and f in own_set):
                             continue
-                    else:
-                        entries.append((f, f))
+                        entries.append((f, f.rsplit("/", 1)[-1]))
                 groups: dict[str, list] = {}
                 for rel, name in sorted(entries, key=lambda x: sfold(x[1])):
                     letter = (sfold(name)[:1] or "#").upper()
@@ -746,11 +788,44 @@ def register(app, shared) -> None:
             size = number(params, "size", 0, 10_000) or None
             return cover(cat, need(params, "id"), size)
 
+        def path_in_scope(path: str, scope: str, own_set: set[str]) -> bool:
+            if scope == "":
+                return path.split("/", 1)[0] not in own_set
+            return path == scope or path.startswith(scope + "/")
+
+        def album_in_scope(a, scope: str, own_set: set[str]) -> bool:
+            return any(sid in cat.songs and path_in_scope(cat.songs[sid].path, scope, own_set) for sid in a.songs)
+
+        def artist_in_scope(r, scope: str, own_set: set[str], *, include_appears: bool = False) -> bool:
+            if any(aid in cat.albums and album_in_scope(cat.albums[aid], scope, own_set) for aid in r.albums):
+                return True
+            return include_appears and any(sid in cat.songs and path_in_scope(cat.songs[sid].path, scope, own_set) for sid in r.appears)
+
         marks = listening.marks()
         if m == "getMusicDirectory":
             return {"directory": directory(cat, need(params, "id"), marks)}
         if m == "getArtists":
-            index = cat.indexes(marks)
+            scope, own_set = folder_scope()
+            if scope is None:
+                index = cat.indexes(marks)
+            else:
+                groups: dict[str, list] = {}
+                for r in cat.artists.values():
+                    if not r.albums:
+                        continue
+                    scoped_albums = [aid for aid in r.albums if aid in cat.albums and album_in_scope(cat.albums[aid], scope, own_set)]
+                    if not scoped_albums:
+                        continue
+                    letter = (sfold(r.sort or r.name)[:1] or "#").upper()
+                    groups.setdefault(letter if letter.isalpha() else "#", []).append((r, len(scoped_albums)))
+                index = []
+                for k, items in sorted(groups.items()):
+                    row = []
+                    for r, cnt in sorted(items, key=lambda x: sfold(x[0].sort or x[0].name)):
+                        out_a = cat.artist_out(r, marks=marks)
+                        out_a["albumCount"] = cnt
+                        row.append(out_a)
+                    index.append({"name": k, "artist": row})
             for group in index:
                 for a in group["artist"]:
                     if "artistImageUrl" in a:
@@ -769,16 +844,28 @@ def register(app, shared) -> None:
         if m == "getSong":
             return {"song": cat.song_out(song_of(cat, need(params, "id")), marks)}
         if m in ("getAlbumList2", "getAlbumList"):
-            return {"albumList2" if m.endswith("2") else "albumList": {"album": albums_list(cat, params, marks)}}
+            scope, own_set = folder_scope()
+            keep = None if scope is None else (lambda a: album_in_scope(a, scope, own_set))
+            return {"albumList2" if m.endswith("2") else "albumList": {"album": albums_list(cat, params, marks, keep=keep)}}
         if m == "getRandomSongs":
-            return {"randomSongs": {"song": random_songs(cat, params, marks)}}
+            scope, own_set = folder_scope()
+            keep = None if scope is None else (lambda s: path_in_scope(s.path, scope, own_set))
+            return {"randomSongs": {"song": random_songs(cat, params, marks, keep=keep)}}
         if m == "getSongsByGenre":
+            scope, own_set = folder_scope()
             want = genre_key(need(params, "genre"))
-            songs = [s for s in cat.songs.values() if any(genre_key(g) == want for g in song_genres(s))]
+            songs = [s for s in cat.songs.values()
+                     if (scope is None or path_in_scope(s.path, scope, own_set))
+                     and any(genre_key(g) == want for g in song_genres(s))]
             off = number(params, "offset", 0, 10**9)
             return {"songsByGenre": {"song": [cat.song_out(s, marks) for s in songs[off:off + number(params, "count", 10)]]}}
         if m in ("search3", "search2"):
+            scope, own_set = folder_scope()
             artists, albums, songs = cat.search(params.get("query", ""))
+            if scope is not None:
+                artists = [r for r in artists if artist_in_scope(r, scope, own_set, include_appears=True)]
+                albums = [a for a in albums if album_in_scope(a, scope, own_set)]
+                songs = [s for s in songs if path_in_scope(s.path, scope, own_set)]
 
             def page(items, key, default):
                 off = number(params, key + "Offset", 0, 10**9)
@@ -788,13 +875,19 @@ def register(app, shared) -> None:
                 "album": [cat.album_out(a, marks=marks) for a in page(albums, "album", 20)],
                 "song": [cat.song_out(s, marks) for s in page(songs, "song", 20)]}}
         if m in ("getStarred2", "getStarred"):
-            def starred(kind, lookup, out):
-                got = [(mk, v) for k, mk in marks.get(kind, {}).items() if mk.starred and (v := lookup(k)) is not None]
+            scope, own_set = folder_scope()
+
+            def starred(kind, lookup, out, keep=None):
+                got = [(mk, v) for k, mk in marks.get(kind, {}).items()
+                       if mk.starred and (v := lookup(k)) is not None and (keep is None or keep(v))]
                 return [out(v) for _, v in sorted(got, key=lambda x: -x[0].starred)]
             return {"starred2" if m.endswith("2") else "starred": {
-                "artist": starred("r", cat.artists.get, lambda r: artist_out(cat, r, request, params, marks)),
-                "album": starred("a", cat.albums.get, lambda a: cat.album_out(a, marks=marks)),
-                "song": starred("s", lambda p: cat.songs.get(make_id("s", p)), lambda s: cat.song_out(s, marks))}}
+                "artist": starred("r", cat.artists.get, lambda r: artist_out(cat, r, request, params, marks),
+                                  None if scope is None else (lambda r: artist_in_scope(r, scope, own_set, include_appears=True))),
+                "album": starred("a", cat.albums.get, lambda a: cat.album_out(a, marks=marks),
+                                 None if scope is None else (lambda a: album_in_scope(a, scope, own_set))),
+                "song": starred("s", lambda p: cat.songs.get(make_id("s", p)), lambda s: cat.song_out(s, marks),
+                                None if scope is None else (lambda s: path_in_scope(s.path, scope, own_set)))}}
         if m == "getNowPlaying":
             now = time.time()
             entries = []
