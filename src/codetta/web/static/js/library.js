@@ -567,13 +567,16 @@ export function patternField(value, presets, onChange = () => {}, functions = []
     changed();
   });
   showExample();
+  const hasLibraries = (state.status?.music_folders || []).length > 0;
+  const tokens = hasLibraries ? [["Library", "{library}"], ...ORG_TOKENS] : ORG_TOKENS;
   const el = h("div", { class: "field" },
     h("span", { class: "field-label" }, "Pattern"),
     h("div", { class: "org-pattern-row" }, input, patterns),
     h("div", { class: "org-tokens", role: "group", "aria-label": "Insert" },
-      ORG_TOKENS.map(([label, text]) => h("button", { type: "button", class: "chip-btn", onclick: () => insert(text) }, label))),
+      tokens.map(([label, text]) => h("button", { type: "button", class: "chip-btn", onclick: () => insert(text) }, label))),
     functionList(functions, insert),
     h("p", { class: "hint org-help" }, "{tag} inserts any tag, like {label} or {catalognumber} · {a|b} uses the first that has a value · [ … ] disappears when a tag in it is empty · / starts a folder. The extension is added for you."),
+    hasLibraries ? h("p", { class: "hint org-help" }, "{library} inserts a file's library folder; files already stay inside their own library by default.") : null,
     exBox);
   return { el, input };
 }

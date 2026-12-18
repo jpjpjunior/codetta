@@ -71,7 +71,7 @@ def register(app, shared) -> None:
 
     def run_moves(moves: list[Move], kind: str, message: str, changes: list[dict]) -> dict:
         """Do the moves (nothing is ever overwritten), log them as one undoable entry, refresh."""
-        results = apply_moves(library.resolve, moves)
+        results = apply_moves(library.resolve, moves, library_roots=library.library_roots())
         pairs = [p for r in results if r.ok for p in r.moved]
         failed = [r for r in results if not r.ok]
         if pairs:
@@ -98,9 +98,16 @@ def register(app, shared) -> None:
         to = body.to.strip().strip("/")
         if is_special(to) or not library.resolve(to).is_dir():
             raise HTTPException(404, "That folder isn't there any more.")
+        ro = library.readonly_roots()
+        if library.in_readonly_library(to, ro):
+            raise HTTPException(409, "That library is read-only.")
         moves = []
         rels = library_entries(body.paths)
         for rel in rels:
+            if library.is_library_root(rel):
+                raise HTTPException(422, "A mounted or linked library folder can't be moved.")
+            if library.in_readonly_library(rel, ro):
+                raise HTTPException(409, "That library is read-only.")
             if to == rel or to.startswith(rel + "/"):
                 raise HTTPException(422, "A folder can't go inside itself.")
             if _parent(rel) != to:
@@ -116,6 +123,10 @@ def register(app, shared) -> None:
         """Rename one file (its extension stays; its .lrc follows). Folders use /api/folders/rename."""
         require_library()
         (rel,) = library_entries([body.path])
+        if library.is_library_root(rel):
+            raise HTTPException(422, "A mounted or linked library folder can't be renamed.")
+        if library.in_readonly_library(rel):
+            raise HTTPException(409, "That library is read-only.")
         src = library.resolve(rel)
         if src.is_dir():
             return rename_folder(FolderRenameIn(path=rel, name=body.name))
@@ -146,6 +157,12 @@ def register(app, shared) -> None:
     def delete_paths(rels: list[str], message: str | None = None, keep: Iterable[str] = ()) -> dict:
         """Move these (checked) library paths to Recently deleted, as one undoable Activity entry.
         A lyrics file stays when a song in ``keep`` shares its name (an MP3 next to its FLAC)."""
+        ro = library.readonly_roots()
+        for rel in rels:
+            if library.is_library_root(rel):
+                raise HTTPException(422, "A mounted or linked library folder can't be deleted.")
+            if library.in_readonly_library(rel, ro):
+                raise HTTPException(409, "That library is read-only.")
         stamp = time.strftime("%Y%m%d-%H%M%S")
         moves = [m for rel in rels for m in entry_moves(rel, f"{DELETED}/{stamp}/{rel}")]
         kept_stems = {os.path.splitext(k)[0] for k in keep}

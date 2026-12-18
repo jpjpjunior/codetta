@@ -43,12 +43,15 @@ def register(app, shared) -> None:
     care_worker: dict = {"thread": None, "albums": [], "at": 0.0, "current": None, "gen": 0}
 
     def care_album_folders() -> list[str]:
-        """Folders that hold audio, from the search index (no disk walk); never the inbox."""
+        """Folders that hold audio, from the search index (no disk walk); never the inbox or read-only libraries."""
         base = inbox.settings.folder
+        ro = library.readonly_roots()
         folders = set()
         for path, _ in lib_index.iter_tracks():
             parent = path.rsplit("/", 1)[0] if "/" in path else ""
             if is_special(parent) or (base and (parent == base or parent.startswith(base + "/"))):
+                continue
+            if ro and library.in_readonly_library(parent, ro):
                 continue
             folders.add(parent)
         return sorted(folders)
@@ -73,6 +76,9 @@ def register(app, shared) -> None:
         return care_mod.TAGGED, "", title, True
 
     def care_one(folder: str) -> None:
+        if library.in_readonly_library(folder):
+            care.forget(folder)
+            return
         try:
             paths = audio_files(library, folder, False, 500)
         except (LibraryPathError, OSError):

@@ -565,6 +565,8 @@ def register(app, shared) -> None:
             raise HTTPException(422, "Choose a folder inside your music folder.")
         if not library.resolve(parent).is_dir():
             raise HTTPException(404, "That folder isn't there any more.")
+        if library.in_readonly_library(parent):
+            raise HTTPException(409, "That library is read-only.")
         if not body.name.strip().strip("."):
             raise HTTPException(422, "Give the folder a name.")
         name = safe_name(body.name)
@@ -588,6 +590,10 @@ def register(app, shared) -> None:
         folder = body.path.strip().strip("/")
         if not folder or is_special(folder):
             raise HTTPException(422, "Choose a folder inside your music folder.")
+        if library.is_library_root(folder):
+            raise HTTPException(422, "A mounted or linked library folder can't be renamed.")
+        if library.in_readonly_library(folder):
+            raise HTTPException(409, "That library is read-only.")
         src = library.resolve(folder)
         if not src.is_dir():
             raise HTTPException(404, "That folder isn't there any more.")
@@ -606,11 +612,13 @@ def register(app, shared) -> None:
             for n in sorted(names):
                 rel = library.relative(Path(dirpath) / n)
                 moves.append(Move(rel, dest + rel[len(folder):], "move"))
+        lib_roots = library.library_roots()
         if dest.casefold() == folder.casefold():  # only the case changes: go via a temporary name
             tmp = f"{dest}.codetta-rename"
-            first = apply_moves(library.resolve, [Move(m.src, tmp + m.src[len(folder):], "move") for m in moves])
+            first = apply_moves(library.resolve, [Move(m.src, tmp + m.src[len(folder):], "move") for m in moves],
+                                library_roots=lib_roots)
             moves = [Move(tmp + m.src[len(folder):], m.dst, "move") for m in moves]
-            results = apply_moves(library.resolve, moves)
+            results = apply_moves(library.resolve, moves, library_roots=lib_roots)
             pairs = []
             for r1, r2 in zip(first, results):
                 if r1.ok and r2.ok:
@@ -622,7 +630,7 @@ def register(app, shared) -> None:
                     with contextlib.suppress(OSError):
                         os.rmdir(dirpath)
         else:
-            results = apply_moves(library.resolve, moves)
+            results = apply_moves(library.resolve, moves, library_roots=lib_roots)
             pairs = [pair for r in results if r.ok for pair in r.moved]
         failed = [r for r in results if not r.ok]
         for dirpath, _, _ in sorted(os.walk(src), key=lambda x: -len(x[0])):  # tidy what's left (empty folders)

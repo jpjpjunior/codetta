@@ -48,7 +48,7 @@ function albumCover(t, title = "") {
 }
 
 const libraryRoots = () => new Set((state.status?.music_folders || []).map((x) => x.name));
-const isLibraryRoot = (path) => !!path && !path.includes("/") && libraryRoots().has(path);
+export const isLibraryRoot = (path) => !!path && !path.includes("/") && libraryRoots().has(path);
 
 /** An artist's folder: directly under the library root, or directly under a mounted/linked library folder. */
 const isArtistFolder = (f) => {

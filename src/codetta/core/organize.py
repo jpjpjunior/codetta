@@ -312,7 +312,7 @@ def plan_moves(root: Root, sources: list[Source], pattern: str,
     When ``library_roots`` lists mounted/linked sub-libraries inside the music folder (e.g.
     ``Library One``), files already inside one of them stay inside that library unless ``pattern``
     uses ``{library}`` or explicitly starts with a library name."""
-    check_pattern(pattern)
+    pattern = check_pattern(pattern)
     roots = set(library_roots)
     roots_cf = {r.casefold() for r in roots}
     pattern_has_library = any(

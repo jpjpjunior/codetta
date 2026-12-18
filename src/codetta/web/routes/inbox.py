@@ -232,13 +232,17 @@ def register(app, shared) -> None:
             return [str(exc)]
         if is_special(folder) or not folder or not top.is_dir():
             return []  # nothing there (any more): the download is simply new
+        if library.is_library_root(folder):
+            return ["A mounted or linked library folder can't be moved aside"]
+        if library.in_readonly_library(folder):
+            return ["That library is read-only, so the old album was left alone"]
         stamp = time.strftime("%Y%m%d-%H%M%S")
         moves = []
         for dirpath, _, names in os.walk(top):
             for name in names:
                 rel = library.relative(Path(dirpath) / name)
                 moves.append(Move(rel, f"@replaced/{stamp}/{rel}", "move"))
-        results = apply_moves(library.resolve, moves)
+        results = apply_moves(library.resolve, moves, library_roots=library.library_roots())
         moved = [pair for r in results if r.ok for pair in r.moved]
         failed = [r for r in results if not r.ok]
         if moved:

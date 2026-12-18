@@ -136,6 +136,27 @@ class Library:
                 break
         return out
 
+    def library_roots(self) -> set[str]:
+        """Names of mounted or linked sub-libraries directly inside the music folder."""
+        return {f["name"] for f in self.own_folders()}
+
+    def readonly_roots(self) -> set[str]:
+        """Names of mounted or linked sub-libraries Codetta cannot write to (e.g. Docker :ro mounts)."""
+        return {f["name"] for f in self.own_folders() if not f["writable"]}
+
+    def is_library_root(self, relative: str) -> bool:
+        """True when ``relative`` names a mounted or linked sub-library root itself."""
+        rel = relative.strip("/")
+        return bool(rel) and "/" not in rel and not is_special(rel) and is_library_folder(self.root / rel)
+
+    def in_readonly_library(self, relative: str, roots: set[str] | None = None) -> bool:
+        """True when ``relative`` is a read-only mounted/linked library or sits inside one."""
+        rel = relative.strip("/")
+        if not rel or is_special(rel):
+            return False
+        ro = self.readonly_roots() if roots is None else roots
+        return bool(ro) and rel.split("/", 1)[0] in ro
+
     def relative(self, path: Path) -> str:
         """The library-relative form of ``path`` (always with forward slashes)."""
         path = Path(os.path.abspath(path))

@@ -6,7 +6,7 @@ import { api } from "./api.js";
 import { els, first, fmtDuration, isListener, isSpecialPath, plural, state, toast } from "./state.js";
 import { YOURS, folderCache, isSearch, loadFolder, navigate, renderSelectionBar, toggleSelect, trackByPath } from "./browse.js";
 import { setBang } from "./search.js";
-import { downloadFile, downloadSelection, downloadZip, folderCovers, isPhone, makeFolder, openActions, setSelectMode } from "./tools.js";
+import { downloadFile, downloadSelection, downloadZip, folderCovers, isLibraryRoot, isPhone, makeFolder, openActions, setSelectMode } from "./tools.js";
 import { closeEditor, confirmDiscard } from "./editor.js";
 import { refreshActivity } from "./activity.js";
 import { openMusicBrainzFor } from "./musicbrainz.js";
@@ -253,10 +253,11 @@ async function folderSongs(path) {
 function folderMenu(path) {
   const name = baseOf(path);
   const parts = path.split("/");
+  const isRoot = isLibraryRoot(path);
   return [
-    { icon: "rename", label: "Rename…", run: () => renameEntry(path, true) },
-    { icon: "move", label: "Move to…", run: () => moveEntries([path], `“${name}”`) },
-    "-",
+    isRoot ? null : { icon: "rename", label: "Rename…", run: () => renameEntry(path, true) },
+    isRoot ? null : { icon: "move", label: "Move to…", run: () => moveEntries([path], `“${name}”`) },
+    isRoot ? null : "-",
     ...tagClipboard(() => folderSongs(path)),
     { icon: "paste", label: "Paste a tracklist…", run: () => openTracklist({ folder: path }, `“${name}”`) },
     { icon: "folder", label: "Save covers as files…", run: () => openCoverExport({ folder: path }, `“${name}”`) },
@@ -267,8 +268,8 @@ function folderMenu(path) {
     "-",
     { icon: "info", label: "Get info", run: () => showInfo(path) },
     { icon: "download", label: "Download as .zip", run: () => downloadZip(path) },
-    "-",
-    { icon: "trash", label: "Delete…", danger: true, run: () => deleteEntries([path], `“${name}”`) },
+    isRoot ? null : "-",
+    isRoot ? null : { icon: "trash", label: "Delete…", danger: true, run: () => deleteEntries([path], `“${name}”`) },
   ];
 }
 

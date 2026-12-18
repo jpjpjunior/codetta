@@ -281,3 +281,111 @@ def test_health_lists_readonly_issues_without_fix_button(tmp_path, monkeypatch):
         assert ro_issue["fix"] is None
         assert live_issue["fix"] is not None
         assert c.post("/api/library-health/fix", json={"id": ro_issue["id"]}).status_code == 409
+
+
+def _setup_multilib(tmp_path, monkeypatch):
+    """Create mounted Library One (rw), Library Two (rw), Archive (ro), and a symlinked Linked (rw)."""
+    music, config = tmp_path / "music", tmp_path / "config"
+    lib1, lib2, archive = music / "Library One", music / "Library Two", music / "Archive"
+    linked_target = tmp_path / "linked-target"
+    engine = MetadataEngine()
+    for base, artist, album_tag in (
+        (lib1, "Ana Lund", "First Light"),
+        (archive, "Bo Reyes", "Night Bus"),
+    ):
+        d = base / artist / "messy"
+        d.mkdir(parents=True)
+        p = d / "track.flac"
+        shutil.copy2(FIXTURES_DIR / "sample.flac", p)
+        engine.update_tags(p, {
+            "title": f"{artist} Song", "artist": artist, "albumartist": artist,
+            "album": album_tag, "tracknumber": "1/1", "discnumber": None,
+        })
+    lib2.mkdir(parents=True)
+    linked_target.mkdir(parents=True)
+    os.symlink(linked_target, music / "Linked", target_is_directory=True)
+
+    real_ismount = os.path.ismount
+    mounts = {os.path.abspath(lib1), os.path.abspath(lib2), os.path.abspath(archive)}
+    monkeypatch.setattr(os.path, "ismount", lambda p: os.path.abspath(os.fspath(p)) in mounts or real_ismount(p))
+
+    real_access = os.access
+    archive_prefix = os.path.abspath(archive)
+
+    def fake_access(path, mode, *args, **kwargs):
+        ap = os.path.abspath(os.fspath(path))
+        if (mode & os.W_OK) and (ap == archive_prefix or ap.startswith(archive_prefix + os.sep)):
+            return False
+        return real_access(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "access", fake_access)
+    return music, config, lib1, lib2, archive, linked_target
+
+
+def test_file_and_folder_ops_protect_library_roots_and_readonly_mounts(tmp_path, monkeypatch):
+    """Mounted/linked library roots cannot be moved, renamed, or deleted; read-only libraries
+    return 409; emptying a writable library via move leaves its mount root intact."""
+    music, config, lib1, lib2, archive, _ = _setup_multilib(tmp_path, monkeypatch)
+    with TestClient(create_app(Settings(music_dir=music, config_dir=config, auth=False))) as c:
+        for root_name in ("Library One", "Linked"):
+            assert c.post("/api/files/move", json={"paths": [root_name], "to": ""}).status_code == 422
+            assert c.post("/api/files/delete", json={"paths": [root_name]}).status_code == 422
+            assert c.post("/api/folders/rename", json={"path": root_name, "name": "Other"}).status_code == 422
+            assert c.post("/api/files/rename", json={"path": root_name, "name": "Other"}).status_code == 422
+
+        assert c.post("/api/files/move", json={"paths": ["Archive/Bo Reyes/messy/track.flac"], "to": "Library Two"}).status_code == 409
+        assert c.post("/api/files/move", json={"paths": ["Library One/Ana Lund/messy/track.flac"], "to": "Archive"}).status_code == 409
+        assert c.post("/api/files/rename", json={"path": "Archive/Bo Reyes/messy/track.flac", "name": "new.flac"}).status_code == 409
+        assert c.post("/api/folders/rename", json={"path": "Archive/Bo Reyes/messy", "name": "Renamed"}).status_code == 409
+        assert c.post("/api/files/delete", json={"paths": ["Archive/Bo Reyes/messy/track.flac"]}).status_code == 409
+        assert c.post("/api/folders/new", json={"parent": "Archive", "name": "New"}).status_code == 409
+        assert (archive / "Bo Reyes/messy/track.flac").exists()
+
+        # Moving the last file out of a mounted library keeps the mount root itself.
+        moved = c.post("/api/files/move", json={"paths": ["Library One/Ana Lund/messy/track.flac"], "to": "Library Two"})
+        assert moved.status_code == 200 and moved.json()["moved"] == 1
+        assert (lib2 / "track.flac").exists()
+        assert lib1.is_dir()
+
+
+def test_organize_preview_flags_readonly_and_example_includes_library(tmp_path, monkeypatch):
+    """Organize preview flags read-only sources/destinations, leading-slash cross-library patterns
+    target the named library, and /api/organize/example renders a real writable library for {library}."""
+    music, config, _, _, archive, _ = _setup_multilib(tmp_path, monkeypatch)
+    with TestClient(create_app(Settings(music_dir=music, config_dir=config, auth=False))) as c:
+        ro_prev = c.post("/api/organize/preview", json={"folder": "Archive/Bo Reyes/messy"}).json()
+        assert ro_prev["counts"]["move"] == 0 and ro_prev["counts"]["error"] == 1
+        assert "read-only" in ro_prev["moves"][0]["reason"].lower()
+        assert c.post("/api/organize/apply", json={"folder": "Archive/Bo Reyes/messy"}).json()["moved"] == 0
+        assert (archive / "Bo Reyes/messy/track.flac").exists()
+
+        to_ro = c.post("/api/organize/preview", json={
+            "folder": "Library One/Ana Lund/messy",
+            "pattern": "Archive/{albumartist}/{album}/{track} {title}",
+        }).json()
+        assert to_ro["counts"]["move"] == 0 and to_ro["counts"]["error"] == 1
+        assert "read-only" in to_ro["moves"][0]["reason"].lower()
+
+        leading = c.post("/api/organize/preview", json={
+            "folder": "Library One/Ana Lund/messy",
+            "pattern": "/Library Two/{albumartist}/{album}/{track} {title}",
+        }).json()
+        assert leading["moves"][0]["dst"] == "Library Two/Ana Lund/First Light/01 Ana Lund Song.flac"
+
+        ex = c.post("/api/organize/example", json={"pattern": "{library}/{albumartist}/{title}"}).json()
+        assert ex["ok"] and ex["single"].startswith("Library One/")
+
+
+def test_automatch_skips_readonly_libraries(tmp_path, monkeypatch):
+    """Auto-match omits albums inside read-only mounted libraries from its queue and preview."""
+    music, config, _, _, _, _ = _setup_multilib(tmp_path, monkeypatch)
+    with TestClient(create_app(Settings(music_dir=music, config_dir=config, auth=False))) as c:
+        for _ in range(200):
+            if len(c.get("/api/search", params={"q": "song"}).json().get("tracks", [])) == 2:
+                break
+            time.sleep(0.05)
+        care = c.get("/api/library-care").json()
+        assert care["total"] == 1
+        prev = c.get("/api/library-care/preview", params={"albums": 10}).json()
+        folders = [a["folder"] for a in prev["albums"]]
+        assert folders == ["Library One/Ana Lund/messy"]

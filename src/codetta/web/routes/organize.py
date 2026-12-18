@@ -50,7 +50,9 @@ def register(app, shared) -> None:
                 raise HTTPException(422, str(exc)) from exc
         else:
             rels = _unique(body.paths)
-        lib_roots = {f["name"] for f in library.own_folders()}
+        own = library.own_folders()
+        lib_roots = {f["name"] for f in own}
+        ro_roots = {f["name"] for f in own if not f["writable"]}
         sources, errors = [], []
         for rel in rels:
             try:
@@ -61,7 +63,9 @@ def register(app, shared) -> None:
                 errors.append(Move(rel, rel, "error", str(exc)))
         moves = plan_moves(library.resolve, sources, pattern, library_roots=lib_roots)
         for m in moves:
-            if m.status == "move" and lidarr.names_files(m.src):
+            if m.status == "move" and (library.in_readonly_library(m.src, ro_roots) or library.in_readonly_library(m.dst, ro_roots)):
+                m.status, m.reason = "error", "That library is read-only, so it stays where it is"
+            elif m.status == "move" and lidarr.names_files(m.src):
                 m.status, m.reason = "lidarr", "Lidarr names the files in its folders, so it stays where it is"
         return pattern, moves + errors
 
@@ -88,12 +92,14 @@ def register(app, shared) -> None:
             check_pattern(body.pattern)
         except PatternError as exc:
             return {"ok": False, "error": library.message(exc)}
+        own = library.own_folders()
+        sample_lib = next((f["name"] for f in own if f["writable"]), own[0]["name"]) if own else ""
         sample = Source("Some Folder/track.flac", {
             "albumartist": ["Kōsei Mori"], "artist": ["Kōsei Mori"], "album": ["Northern Signal"],
             "title": ["Harbour Lights"], "tracknumber": ["3/10"], "discnumber": ["2/2"], "date": ["2021-04-09"],
             "genre": ["Ambient"], "label": ["Low Orbit Records"], "releasetype": ["album"],
             "catalognumber": ["LOR-014"],
-        }, "flac")
+        }, "flac", sample_lib)
         return {"ok": True, "single": render(body.pattern, sample, False), "multi": render(body.pattern, sample, True)}
 
     @app.post("/api/organize/preview")

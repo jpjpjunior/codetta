@@ -3504,6 +3504,7 @@
   "Plain letters in titles (Björk → Bjork)": "Letras simples en los títulos (Björk → Bjork)",
   "Choose a tag to fill, like albumartistsort or comment.": "Elige una etiqueta que rellenar, como albumartistsort o comment.",
   "Fill a tag: {what} in 1 song": "Rellenar una etiqueta: {what} en 1 canción",
-  "Fill a tag: {what} in {n} songs": "Rellenar una etiqueta: {what} en {n} canciones"
+  "Fill a tag: {what} in {n} songs": "Rellenar una etiqueta: {what} en {n} canciones",
+  "{library} inserts a file's library folder; files already stay inside their own library by default.": "{library} inserta la carpeta de la biblioteca del archivo; por defecto, los archivos ya permanecen dentro de su propia biblioteca."
  }
 }
