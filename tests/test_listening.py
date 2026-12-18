@@ -430,3 +430,24 @@ def test_peoples_listening_and_added_dates_are_saved_to_disk_every_time(tmp_path
     from codetta.core.added import AddedDates
     assert Listening(tmp_path / "listening.sqlite3").db.execute("PRAGMA synchronous").fetchone()[0] == 2
     assert AddedDates(tmp_path / "added.sqlite3").db.execute("PRAGMA synchronous").fetchone()[0] == 2
+
+
+def test_marks_cache_survives_queue_saves_and_plays_client_index(tmp_path):
+    store = Listening(tmp_path / "listening.sqlite3")
+    store.star("s", ["a/01.flac"], True)
+    snap = store.marks()
+    store.save_queue(["a/01.flac"], 0, 12.5, "Codetta")
+    store.set_bookmark("a/01.flac", 12.5, "")
+    assert store.marks() is snap  # queue/bookmark writes don't invalidate the marks snapshot
+
+    store.rate("s", "a/01.flac", 5)
+    snap2 = store.marks()
+    assert snap2 is not snap and snap2["s"]["a/01.flac"].rating == 5
+
+    store.set_pref("mixes", {"on": True})
+    p = store.pref("mixes", {})
+    p["on"] = False
+    assert store.pref("mixes", {}) == {"on": True}  # cached as raw JSON, never aliased
+
+    plan = " ".join(str(r[-1]) for r in store.db.execute("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM plays WHERE client = 'Codetta'"))
+    assert "plays_client" in plan

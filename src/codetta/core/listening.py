@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS plays (
     id INTEGER PRIMARY KEY, path TEXT NOT NULL, at REAL NOT NULL, client TEXT NOT NULL DEFAULT '');
 CREATE UNIQUE INDEX IF NOT EXISTS plays_once ON plays (path, at);
 CREATE INDEX IF NOT EXISTS plays_at ON plays (at);
+CREATE INDEX IF NOT EXISTS plays_client ON plays (client);
 -- This person's own listening preferences (Mixes: which ones, in music apps or not, their timezone).
 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- What an import from another server (Navidrome) added to marks, exactly, so it can be taken out
@@ -92,7 +93,9 @@ class Listening:
         self.db.executescript(SCHEMA)
         self._lock = threading.RLock()
         self.version = 0  # bumps on every change (callers cache snapshots by it)
+        self._marks_version = 0  # bumps only when the marks table changes (not on queue/bookmark/playlist writes)
         self._snapshot: tuple[int, dict] | None = None
+        self._prefs: dict[str, str | None] = {}
         self.now_playing: dict[str, tuple[str, float]] = {}  # client -> (path, since)
 
     def close(self) -> None:
@@ -113,10 +116,12 @@ class Listening:
                 raise
             self.db.execute("COMMIT")
 
-    def _write(self, sql: str, args: Iterable = ()) -> None:
+    def _write(self, sql: str, args: Iterable = (), *, marks: bool = False) -> None:
         with self._lock:
             self.db.execute(sql, tuple(args))
             self.version += 1
+            if marks:
+                self._marks_version += 1
 
     # --- Stars, ratings, plays ----------------------------------------------------------------
 
@@ -128,11 +133,12 @@ class Listening:
                                 "ON CONFLICT(kind, key) DO UPDATE SET starred = excluded.starred",
                                 (kind, key, now, (fps or {}).get(key, "")))
             self.version += 1
+            self._marks_version += 1
 
     def rate(self, kind: str, key: str, rating: int, fp: str = "") -> None:
         value = rating if 1 <= rating <= 5 else None
         self._write("INSERT INTO marks (kind, key, rating, fp) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(kind, key) DO UPDATE SET rating = excluded.rating", (kind, key, value, fp))
+                    "ON CONFLICT(kind, key) DO UPDATE SET rating = excluded.rating", (kind, key, value, fp), marks=True)
 
     def played(self, path: str, when: float | None = None, fp: str = "", also: Iterable[tuple[str, str]] = (),
                client: str = "") -> None:
@@ -146,22 +152,30 @@ class Listening:
                                 "ON CONFLICT(kind, key) DO UPDATE SET plays = plays + 1, "
                                 "last_played = MAX(COALESCE(last_played, 0), excluded.last_played)", (kind, key, when, f))
             self.version += 1
+            self._marks_version += 1
 
     def pref(self, key: str, default=None):
         """A preference (JSON), or ``default``."""
         with self._lock:
-            row = self.db.execute("SELECT value FROM prefs WHERE key = ?", (key,)).fetchone()
-        if row is None:
+            if key in self._prefs:
+                raw = self._prefs[key]
+            else:
+                row = self.db.execute("SELECT value FROM prefs WHERE key = ?", (key,)).fetchone()
+                raw = row[0] if row is not None else None
+                self._prefs[key] = raw
+        if raw is None:
             return default
         try:
-            return json.loads(row[0])
+            return json.loads(raw)
         except ValueError:
             return default
 
     def set_pref(self, key: str, value) -> None:
+        raw = json.dumps(value)
         with self._lock:
             self.db.execute("INSERT INTO prefs (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                            (key, json.dumps(value)))
+                            (key, raw))
+            self._prefs[key] = raw
 
     def play_history(self, since: float = 0, until: float | None = None) -> list[tuple[str, float, str]]:
         """Plays from ``since`` up to ``until`` (now), oldest first: (path, when, client)."""
@@ -220,6 +234,7 @@ class Listening:
                 self.db.execute("UPDATE marks SET plays = MAX(plays - ?, 0) WHERE kind = 'r' AND key = ?", (counted, artist))
             self.db.execute("DELETE FROM marks WHERE plays = 0 AND starred IS NULL AND rating IS NULL")
             self.version += 1
+            self._marks_version += 1
         return gone
 
     # --- Brought in from another server --------------------------------------------------------------
@@ -252,6 +267,7 @@ class Listening:
                 out["ratings"] += bool(rate)
                 out["plays"] += plays
             self.version += 1
+            self._marks_version += 1
         return out
 
     def remove_import(self, source: str) -> dict:
@@ -278,6 +294,7 @@ class Listening:
             self.db.execute("DELETE FROM marks WHERE plays = 0 AND starred IS NULL AND rating IS NULL")
             if rows:
                 self.version += 1
+                self._marks_version += 1
         return out
 
     def imported(self, source: str) -> dict:
@@ -292,15 +309,15 @@ class Listening:
             return self.db.execute("SELECT COUNT(*) FROM plays WHERE client = ?", (client,)).fetchone()[0]
 
     def marks(self) -> dict[str, dict[str, Mark]]:
-        """Every mark by kind: {"s": {path: Mark}, "a": {...}, "r": {...}} (cached until something changes)."""
+        """Every mark by kind: {"s": {path: Mark}, "a": {...}, "r": {...}} (cached until marks change)."""
         with self._lock:
-            if self._snapshot and self._snapshot[0] == self.version:
+            if self._snapshot and self._snapshot[0] == self._marks_version:
                 return self._snapshot[1]
             out: dict[str, dict[str, Mark]] = {"s": {}, "a": {}, "r": {}}
             for kind, key, starred, rating, plays, last in self.db.execute(
                     "SELECT kind, key, starred, rating, plays, last_played FROM marks"):
                 out.setdefault(kind, {})[key] = Mark(starred, rating, plays or 0, last)
-            self._snapshot = (self.version, out)
+            self._snapshot = (self._marks_version, out)
             return out
 
     # --- Following songs that move --------------------------------------------------------------
@@ -338,14 +355,15 @@ class Listening:
                 entries = [moved.get(p, p) for p in json.loads(row[0])]
                 self.db.execute("UPDATE queue SET entries = ? WHERE id = 1", (json.dumps(entries),))
             self.version += 1
+            self._marks_version += 1
 
     def relink(self, known: set[str], by_fp: dict[str, str], gone=lambda path: True) -> int:
         """Song marks whose file is really gone (``gone(path)``) are moved to the one song with the same
         fingerprint, merging with any history it already has. Returns how many."""
         with self._lock:
-            lost = [(k, fp) for k, fp in self.db.execute("SELECT key, fp FROM marks WHERE kind = 's' AND fp != ''")
-                    if k not in known and gone(k)]
-        pairs = [(k, by_fp[fp]) for k, fp in lost if fp in by_fp]
+            candidates = [(k, by_fp[fp]) for k, fp in self.db.execute("SELECT key, fp FROM marks WHERE kind = 's' AND fp != ''")
+                          if k not in known and fp in by_fp]
+        pairs = [(k, target) for k, target in candidates if gone(k)]
         self.move(pairs)
         return len(pairs)
 

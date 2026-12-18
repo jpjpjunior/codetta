@@ -117,7 +117,7 @@ def register(app, shared) -> None:
     def tail_finder():
         """A song by the end of its path ("Album/01 Song.flac"), for absolute paths from elsewhere."""
         by_tail: dict[str, str] = {}
-        for path, _ in lib_index.iter_tracks():
+        for path in lib_index.iter_paths():
             parts = path.casefold().split("/")
             for n in (2, 3, 4):
                 if len(parts) >= n:

@@ -47,7 +47,7 @@ def register(app, shared) -> None:
         base = inbox.settings.folder
         ro = library.readonly_roots()
         folders = set()
-        for path, _ in lib_index.iter_tracks():
+        for path in lib_index.iter_paths():
             parent = path.rsplit("/", 1)[0] if "/" in path else ""
             if is_special(parent) or (base and (parent == base or parent.startswith(base + "/"))):
                 continue

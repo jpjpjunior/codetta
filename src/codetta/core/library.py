@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -77,6 +78,8 @@ class Library:
         self.inbox = Path(os.path.abspath(inbox)) if inbox else None
         self.replaced = Path(os.path.abspath(replaced)) if replaced else None
         self.deleted = Path(os.path.abspath(deleted)) if deleted else None
+        self._own_lock = threading.Lock()
+        self._own_cache: tuple[int, int, tuple[tuple[str, str, str], ...]] | None = None
 
     def inbox_available(self) -> bool:
         return self.inbox is not None and self.inbox.is_dir()
@@ -114,27 +117,38 @@ class Library:
         mounted inside it (Docker: ``- /path/to/library-two:/music/Library Two``), or a link to a folder
         elsewhere. Each with whether Codetta can write to it. More than one library is just this: they
         sit side by side in one music folder, and search, Home and Organize see them all."""
-        out: list[dict] = []
         try:
-            root_dev = self.root.stat().st_dev
-            with os.scandir(self.root) as entries:
-                items = sorted((e for e in entries if not is_skipped(e.name)), key=lambda e: natural_key(e.name))
+            root_st = self.root.stat()
         except OSError:
-            return out
-        for entry in items:
+            return []
+        with self._own_lock:
+            hit = self._own_cache
+        if hit is not None and hit[0] == root_st.st_mtime_ns and hit[1] >= limit:
+            discovered = hit[2][:limit]
+        else:
+            found: list[tuple[str, str, str]] = []
             try:
-                if not entry.is_dir():
-                    continue
-                path = Path(entry.path)
-                linked = entry.is_symlink()
-                mounted = os.path.ismount(path) or path.stat().st_dev != root_dev
+                with os.scandir(self.root) as entries:
+                    items = sorted((e for e in entries if not is_skipped(e.name)), key=lambda e: natural_key(e.name))
             except OSError:
-                continue
-            if linked or mounted:
-                out.append({"name": entry.name, "kind": "link" if linked else "drive", "writable": os.access(path, os.W_OK)})
-            if len(out) >= limit:
-                break
-        return out
+                return []
+            for entry in items:
+                try:
+                    if not entry.is_dir():
+                        continue
+                    path = Path(entry.path)
+                    linked = entry.is_symlink()
+                    mounted = os.path.ismount(path) or path.stat().st_dev != root_st.st_dev
+                except OSError:
+                    continue
+                if linked or mounted:
+                    found.append((entry.name, "link" if linked else "drive", entry.path))
+                if len(found) >= limit:
+                    break
+            discovered = tuple(found)
+            with self._own_lock:
+                self._own_cache = (root_st.st_mtime_ns, limit, discovered)
+        return [{"name": name, "kind": kind, "writable": os.access(path, os.W_OK)} for name, kind, path in discovered]
 
     def library_roots(self) -> set[str]:
         """Names of mounted or linked sub-libraries directly inside the music folder."""

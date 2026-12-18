@@ -384,3 +384,19 @@ def test_navidrome_checks_only_with_navidrome(dupes, monkeypatch):
     assert "split_release_id" not in {x["id"] for x in c.get("/api/library-health").json()["checks"]}
     monkeypatch.setattr(ms.MediaServer, "active", property(lambda self: True))
     assert "split_release_id" in {x["id"] for x in c.get("/api/library-health").json()["checks"]}
+
+
+def test_health_skips_folder_image_scan_when_embedded_art_is_sufficient():
+    scanned = []
+
+    def has_img(folder):
+        scanned.append(folder)
+        return False
+
+    tracks = [
+        tr("A/Good/01.flac", art=COVER, title="T1", artist="A", albumartist="A", album="Good", tracknumber="1"),
+        tr("A/Small/01.flac", art={"hash": "s", "width": 300, "height": 300}, title="T1", artist="A", albumartist="A", album="Small", tracknumber="1"),
+        tr("A/None/01.flac", art=None, title="T1", artist="A", albumartist="A", album="None", tracknumber="1"),
+    ]
+    run(tracks, has_folder_image=has_img)
+    assert scanned == ["A/None", "A/Small"]
