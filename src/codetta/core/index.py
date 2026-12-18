@@ -676,16 +676,16 @@ class LibraryIndex:
         about a tenth of a second: no file is opened."""
         with self._lock:
             rows = self.db.execute("SELECT path, track FROM files ORDER BY path").fetchall()
-        fill = self.folder_covers.fill
-        return [(p, fill(p, _unpack(t))) for p, t in rows]
+        fill, seen = self.folder_covers.fill, {}
+        return [(p, fill(p, _unpack(t), seen)) for p, t in rows]
 
     def catalog_rows(self) -> list[tuple[str, int, int, dict]]:
         """Every indexed track as (path, size, mtime in ns, details): what music apps browse."""
         with self._lock:
             rows = self.db.execute("SELECT path, size, mtime, track FROM files ORDER BY path").fetchall()
         shared: dict[str, str] = {}  # one copy of each tag name and each repeated value, for the whole catalogue
-        fill = self.folder_covers.fill
-        return [(p, s or 0, m or 0, fill(p, _share_strings(_unpack(t), shared))) for p, s, m, t in rows]
+        fill, seen = self.folder_covers.fill, {}
+        return [(p, s or 0, m or 0, fill(p, _share_strings(_unpack(t), shared), seen)) for p, s, m, t in rows]
 
     def fingerprint(self) -> tuple:
         """Changes whenever a file is added, removed or re-read (cheap: no track details)."""
@@ -698,19 +698,35 @@ class LibraryIndex:
     def stored(self, rels: list[str]) -> dict[str, tuple[int, int, dict]]:
         """What the index has for these files: path -> (mtime_ns, size, details)."""
         out: dict[str, tuple[int, int, dict]] = {}
+        fill, seen = self.folder_covers.fill, {}
         for i in range(0, len(rels), 900):  # SQLite's limit on query parameters
             chunk = rels[i:i + 900]
             q = "SELECT path, mtime, size, track FROM files WHERE path IN (" + ",".join("?" * len(chunk)) + ")"
             with self._lock:
                 rows = self.db.execute(q, chunk).fetchall()
             for path, mtime, size, blob in rows:
-                out[path] = (mtime, size, self.folder_covers.fill(path, _unpack(blob)))
+                out[path] = (mtime, size, fill(path, _unpack(blob), seen))
         return out
 
-    def iter_tracks(self, chunk: int = 2000):
+    def iter_paths(self, chunk: int = 5000):
+        """Every indexed track path in path order, without decompressing track blobs or checking folder covers."""
+        last = ""
+        while True:
+            with self._lock:
+                rows = self.db.execute("SELECT path FROM files WHERE path > ? ORDER BY path LIMIT ?",
+                                       (last, chunk)).fetchall()
+            if not rows:
+                return
+            for (path,) in rows:
+                yield path
+            last = rows[-1][0]
+
+    def iter_tracks(self, chunk: int = 2000, include_folder_art: bool = True):
         """Every indexed track (path, details) in path order, read a chunk at a time, so even a
         huge library is never all in memory at once (and indexing isn't blocked meanwhile)."""
         last = ""
+        fill = self.folder_covers.fill if include_folder_art else None
+        seen: dict[str, dict | None] = {}
         while True:
             with self._lock:
                 rows = self.db.execute("SELECT path, track FROM files WHERE path > ? ORDER BY path LIMIT ?",
@@ -718,7 +734,8 @@ class LibraryIndex:
             if not rows:
                 return
             for path, blob in rows:
-                yield path, self.folder_covers.fill(path, _unpack(blob))
+                track = _unpack(blob)
+                yield path, fill(path, track, seen) if fill is not None else track
             last = rows[-1][0]
 
     def cover_tracks(self, folders: Iterable[str], look: int = 30) -> dict[str, tuple[str, str]]:
@@ -838,11 +855,12 @@ class LibraryIndex:
         if order is not None:
             paths = order(paths)
         shown = paths[:limit]
+        raw_rows: list[tuple[str, bytes]] = []
         with self._lock:
-            tracks = {}
             for i in range(0, len(shown), 500):
                 chunk = shown[i:i + 500]
                 q = "SELECT path, track FROM files WHERE path IN (" + ",".join("?" * len(chunk)) + ")"
-                tracks.update({p: _unpack(t) for p, t in self.db.execute(q, chunk)})
-        tracks = {p: self.folder_covers.fill(p, t) for p, t in tracks.items()}
+                raw_rows.extend(self.db.execute(q, chunk).fetchall())
+        fill, seen = self.folder_covers.fill, {}
+        tracks = {p: fill(p, _unpack(t), seen) for p, t in raw_rows}
         return [tracks[p] for p in shown if p in tracks], len(paths)

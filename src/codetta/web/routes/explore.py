@@ -34,7 +34,7 @@ def register(app, shared) -> None:
         key = lib_index.version
         if owned_cache["key"] != key:
             albums: dict[str, dict[str, str]] = {}
-            for path, track in lib_index.iter_tracks():
+            for path, track in lib_index.iter_tracks(include_folder_art=False):
                 tags = track.get("tags") or {}
                 album = next((v for v in tags.get("album", []) if v.strip()), "")
                 who = next((v for v in tags.get("albumartist", []) + tags.get("artist", []) if v.strip()), "")

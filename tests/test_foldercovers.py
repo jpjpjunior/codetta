@@ -168,3 +168,19 @@ def test_the_page_gets_a_folder_pictures_thumbnail_without_reading_it_again(clie
     monkeypatch.setattr(Path, "read_bytes", lambda self: read.append(self) if self.name == "cover.jpg" else real(self))
     assert client.get("/api/art", params={"path": path, "size": 32}).content == before
     assert read == []
+
+
+def test_per_pass_seen_avoids_repeated_folder_stats(lib, monkeypatch):
+    covers = FolderCovers(lib)
+    look_calls = []
+    real_look = covers._look
+
+    def counting_look(folder):
+        look_calls.append(folder)
+        return real_look(folder)
+
+    monkeypatch.setattr(covers, "_look", counting_look)
+    seen = {}
+    for n in ("01.flac", "02.flac"):
+        assert covers.fill(f"Artist/Files Album/{n}", {"tags": {}}, seen)["art"]["file"] == "Artist/Files Album/cover.jpg"
+    assert look_calls == ["Artist/Files Album"]

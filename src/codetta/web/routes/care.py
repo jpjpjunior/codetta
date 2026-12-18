@@ -46,7 +46,7 @@ def register(app, shared) -> None:
         """Folders that hold audio, from the search index (no disk walk); never the inbox."""
         base = inbox.settings.folder
         folders = set()
-        for path, _ in lib_index.iter_tracks():
+        for path in lib_index.iter_paths():
             parent = path.rsplit("/", 1)[0] if "/" in path else ""
             if is_special(parent) or (base and (parent == base or parent.startswith(base + "/"))):
                 continue

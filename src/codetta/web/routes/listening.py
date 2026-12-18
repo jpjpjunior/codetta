@@ -600,7 +600,7 @@ def register(app, shared) -> None:
             memo["mix_songs_cat"], memo["mix_songs"] = cat, out
         return list(memo["mix_songs"])
 
-    def current_mixes() -> list:
+    def current_mixes(build: bool = True) -> list:
         """This person's mixes today ([] when Mixes are off). Built once a day (and again if the
         settings change); New in Your Library follows the library as music arrives."""
         cfg = mix_settings()
@@ -619,6 +619,8 @@ def register(app, shared) -> None:
         sig = (tz, tuple(sorted(cfg["off"])), repr(cfg["length"]), repr([r.dump() for r in mine]))
         hit = mix_cache.get(who)
         if hit is None or hit[0] != day or hit[1] != sig:
+            if not build:
+                return []
             songs = mix_songs(cat)
             marks = {p: mixes_mod.Mark(m.plays, m.starred, m.last_played) for p, m in listening.marks().get("s", {}).items()}
             history = [(p, at) for p, at, _c in listening.play_history(since=mixes_mod.history_since(now, tz))]
@@ -626,13 +628,14 @@ def register(app, shared) -> None:
             hit = mix_cache[who] = (day, sig, None, built, None)
         out = list(hit[3])
         if "new" not in cfg["off"]:
-            if hit[2] is not cat:  # the library changed: the newest music again
+            if hit[2] is not cat and build:  # the library changed: the newest music again
                 hit = mix_cache[who] = (hit[0], hit[1], cat, hit[3], mixes_mod.new_mix(mix_songs(cat), length))
             at = 0 if not out else next((i for i, m in enumerate(out) if m.family not in ("custom", "time", "onrepeat", "rediscover", "essentials")), len(out))
             out[at:at] = hit[4] or []
-        known = {s.path for s in cat.songs.values()}
+        from codetta.core.subsonic import make_id
+        cat_songs = cat.songs
         for m in out:
-            m.paths = [p for p in m.paths if p in known]  # a song deleted since this morning
+            m.paths = [p for p in m.paths if make_id("s", p) in cat_songs]  # a song deleted since this morning
         return [m for m in out if m.paths]
 
     cover_store = mixcovers.CoverStore(settings.config_dir / "mix-covers")
@@ -767,7 +770,7 @@ def register(app, shared) -> None:
         lists = [(match(nq, norm(pl.name)), pl) for pl in listening.playlists()]
         out["playlists"] = [{"id": pl.id, "name": pl.name, "count": len(pl.paths)}
                             for m, pl in sorted(lists, key=lambda x: -x[0]) if m >= 0.45][:3]
-        mixes = [(max(match(nq, norm(m.name)), match(nq, norm(m.subject))), m) for m in current_mixes()]
+        mixes = [(max(match(nq, norm(m.name)), match(nq, norm(m.subject))), m) for m in current_mixes(build=False)]
         out["mixes"] = [{"id": m.id, "name": m.name, "subject": m.subject, "cover": mix_cover_key(m, cat)}
                         for sc, m in sorted(mixes, key=lambda x: -x[0]) if sc >= 0.45][:3]
         return out
@@ -1049,8 +1052,10 @@ def register(app, shared) -> None:
         old = body.name.strip()
         if not shared.lib_index.status().ready:
             raise HTTPException(409, "Codetta is still reading your library. Try again in a moment.")
-        plan, examples = {}, []
-        for path, track in shared.lib_index.iter_tracks():
+        same = genre_key(old) == genre_key(new)  # the same genre, one spelling for all of it
+        new_key = genre_key(new)
+        plan, examples, others = {}, [], 0
+        for path, track in shared.lib_index.iter_tracks(include_folder_art=False):
             values = (track.get("tags") or {}).get("genre") or []
             values = values if isinstance(values, list) else [values]
             renamed = rename_in(values, old, new)
@@ -1058,13 +1063,10 @@ def register(app, shared) -> None:
                 plan[path] = {"genre": renamed or None}
                 if len(examples) < 5:
                     examples.append({"path": path, "old": "; ".join(values), "new": "; ".join(renamed)})
-        same = genre_key(old) == genre_key(new)  # the same genre, one spelling for all of it
+            if not same and new_key in {genre_key(g) for g in _split(values)}:
+                others += 1
         if not plan and not same:
             raise HTTPException(404, "No songs have that genre any more.")
-        others = 0  # songs that already have the new name: they join up with the renamed ones
-        if not same:
-            others = sum(1 for _, track in shared.lib_index.iter_tracks()
-                         if genre_key(new) in {genre_key(g) for g in _split(list((track.get("tags") or {}).get("genre") or []))})
         out = {"name": new, "songs": len(plan), "merging": others, "examples": examples}
         if body.dry_run or not plan:
             return out

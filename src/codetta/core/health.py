@@ -346,14 +346,14 @@ def check_album(album: Album, has_folder_image: Callable[[str], bool],
 
     # --- Covers ---
     arts = [t.get("art") for _, t in tracks if t.get("art")]
-    if not has_folder_image(album.folder):
-        if not arts:
+    if not arts:
+        if not has_folder_image(album.folder):
             out.append(_issue("no_cover", album, "No cover", paths, None, None, ("open", "musicbrainz")))
-        else:
-            biggest = max(max(a.get("width") or 0, a.get("height") or 0) for a in arts)
-            if 0 < biggest < SMALL_COVER:
-                out.append(_issue("small_cover", album, f"Cover is only {biggest} px", paths, None, None,
-                                  ("open", "musicbrainz")))
+    else:
+        biggest = max(max(a.get("width") or 0, a.get("height") or 0) for a in arts)
+        if 0 < biggest < SMALL_COVER and not has_folder_image(album.folder):
+            out.append(_issue("small_cover", album, f"Cover is only {biggest} px", paths, None, None,
+                              ("open", "musicbrainz")))
 
     # --- Tags & files ---
     needs = {"title": "title", "artist": "artist", "album": "album", "tracknumber": "track number"}
@@ -650,13 +650,13 @@ def folder_has_image(root: Callable[[str], Path]) -> Callable[[str], bool]:
             with os.scandir(top) as entries:
                 subs = []
                 for e in entries:
-                    if e.is_file() and Path(e.name).suffix.lower() in IMAGE_EXT and not e.name.startswith("."):
+                    if not e.name.startswith(".") and os.path.splitext(e.name)[1].lower() in IMAGE_EXT and e.is_file():
                         return True
                     if e.is_dir() and DISC_FOLDER.match(e.name):
                         subs.append(e.path)
             for s in subs:
                 with os.scandir(s) as entries:
-                    if any(e.is_file() and Path(e.name).suffix.lower() in IMAGE_EXT for e in entries):
+                    if any(os.path.splitext(e.name)[1].lower() in IMAGE_EXT and e.is_file() for e in entries):
                         return True
         except OSError:
             pass

@@ -21,11 +21,12 @@ from collections import OrderedDict
 from pathlib import Path
 
 COVER_NAMES = ("cover", "folder", "front", "album", "albumart")
+_COVER_RANK = {name: i for i, name in enumerate(COVER_NAMES)}
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp")
 MAX_BYTES = 20 * 1024 * 1024  # the same limit as art the page sends
 DISC_FOLDER = re.compile(r"^(cd|disc|disk)[\s_.-]*\d+\b", re.IGNORECASE)
 RECHECK = 60.0  # seconds a folder's answer is trusted while the folder itself hasn't changed
-KEEP = 5000  # folders remembered
+KEEP = 25000  # folders remembered
 
 
 def _is_picture(path: str) -> bool:
@@ -67,7 +68,7 @@ class FolderCovers:
                     stem, ext = os.path.splitext(e.name)
                     if ext.lower() not in IMAGE_EXT or e.name.startswith("."):
                         continue
-                    rank = COVER_NAMES.index(stem.casefold()) if stem.casefold() in COVER_NAMES else None
+                    rank = _COVER_RANK.get(stem.casefold())
                     if rank is None or (best is not None and (rank, e.name.casefold()) >= best[0]):
                         continue
                     try:
@@ -90,20 +91,31 @@ class FolderCovers:
                 self._seen.popitem(last=False)
         return found
 
-    def for_track(self, rel: str) -> dict | None:
-        """The cover picture for this song: in its folder, or for a disc folder, the album's."""
+    def for_track(self, rel: str, seen: dict[str, dict | None] | None = None) -> dict | None:
+        """The cover picture for this song: in its folder, or for a disc folder, the album's.
+        Pass a ``seen`` dict to reuse each folder's lookup within a single scan without re-statting."""
         folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        if seen is not None and folder in seen:
+            return seen[folder]
         found = self._look(folder)
         if found is None and folder and DISC_FOLDER.match(folder.rsplit("/", 1)[-1]):
-            found = self._look(folder.rsplit("/", 1)[0] if "/" in folder else "")
+            parent = folder.rsplit("/", 1)[0] if "/" in folder else ""
+            if seen is not None and parent in seen:
+                found = seen[parent]
+            else:
+                found = self._look(parent)
+                if seen is not None:
+                    seen[parent] = found
+        if seen is not None:
+            seen[folder] = found
         return found
 
-    def fill(self, rel: str, track: dict) -> dict:
+    def fill(self, rel: str, track: dict, seen: dict[str, dict | None] | None = None) -> dict:
         """``track`` with its folder's cover as ``art`` when it has none inside (a new dict; the
         index's own copy is never changed)."""
         if track.get("art") or track.get("error"):
             return track
-        found = self.for_track(rel)
+        found = self.for_track(rel, seen)
         return {**track, "art": found} if found else track
 
     def forget(self) -> None:
