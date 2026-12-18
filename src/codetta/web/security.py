@@ -170,18 +170,27 @@ class GuardMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
-# Already compressed (images, fonts) or must stay byte-exact for seeking (audio): never gzipped.
-NO_GZIP_PATHS = ("/api/stream", "/api/art", "/api/account/avatar", "/api/musicbrainz/cover", "/api/import")
+# Already compressed (images, fonts, zips) or must stay byte-exact for seeking (audio/video): never gzipped.
+NO_GZIP_PATHS = (
+    "/api/stream", "/api/art", "/api/account/avatar", "/api/musicbrainz/cover", "/api/import",
+    "/api/motion/video", "/api/files/download", "/api/files/zip", "/api/folders/zip", "/api/artists/picture",
+)
+NO_GZIP_REST = frozenset({"stream", "download", "getcoverart", "getavatar"})
 GZIP_STATIC = (".js", ".css", ".svg", ".html", ".json", ".txt", ".webmanifest")
 
 
 def gzip_worthy(path: str) -> bool:
-    """Text Codetta sends (the page, its script and styles, API answers) shrinks to a
+    """Text Codetta sends (the page, its script and styles, API and Subsonic answers) shrinks to a
     quarter with gzip, which matters on a phone; media doesn't shrink at all."""
     if path == "/":
         return True
     if path.startswith("/static/"):
         return path.lower().endswith(GZIP_STATIC)
+    if path.startswith("/rest/"):
+        method = path[6:].split("/", 1)[0].removesuffix(".view").lower()
+        return method not in NO_GZIP_REST
+    if path.startswith("/api/mixes/") and path.endswith("/cover"):
+        return False
     return path.startswith("/api/") and not path.startswith(NO_GZIP_PATHS)
 
 

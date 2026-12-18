@@ -549,3 +549,71 @@ def test_a_genre_spelled_several_ways_is_one_genre_in_music_apps(album_dir, tmp_
         assert len(body["songsByGenre"]["song"]) == 3
         _, body = call(c, "getAlbumList2", pw, type="byGenre", genre="HIPHOP")
         assert len(body["albumList2"]["album"]) == 1
+
+
+def test_catalog_cache_serializes_initial_build_and_throttles_while_scanning():
+    import threading
+    from codetta.core.subsonic import CatalogCache
+
+    builds = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def rows():
+        builds.append(1)
+        started.set()
+        release.wait(timeout=2)
+        return []
+
+    sig = [1]
+    is_scanning = [True]
+    cache = CatalogCache(rows, lambda: sig[0], every=0.0, scanning=lambda: is_scanning[0], scan_every=60.0)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(cache.get())) for _ in range(5)]
+    for t in threads:
+        t.start()
+    assert started.wait(timeout=2)
+    time.sleep(0.05)
+    release.set()
+    for t in threads:
+        t.join(timeout=2)
+    assert len(builds) == 1 and len(results) == 5 and len({id(c) for c in results}) == 1
+
+    # While scanning is True, signature changes don't trigger a rebuild before scan_every elapses.
+    sig[0] = 2
+    assert cache.get() is results[0]
+    assert len(builds) == 1
+
+
+def test_subsonic_defers_catalog_and_keeps_song_base_lazy(client, monkeypatch):
+    from codetta.core.subsonic import CatalogCache
+
+    pw = turn_on(client)
+    seen_cats = []
+    real_get = CatalogCache.get
+
+    def spy_get(self):
+        cat = real_get(self)
+        seen_cats.append(cat)
+        return cat
+
+    monkeypatch.setattr(CatalogCache, "get", spy_get)
+    # ping / getLicense / getMusicFolders / getScanStatus / getUser don't build or fetch the catalog.
+    for m in ("ping", "getLicense", "getMusicFolders", "getScanStatus", "getUser"):
+        _, body = call(client, m, pw)
+        assert body["status"] == "ok"
+    assert seen_cats == []
+
+    # getGenres and getLyrics (miss) don't materialize Song._base across the catalog.
+    _, g = call(client, "getGenres", pw)
+    assert "genres" in g
+    _, lyr = call(client, "getLyrics", pw, title="Nonexistent Song")
+    assert lyr["lyrics"] == {}
+    cat = seen_cats[0]
+    assert all(s._base is None for s in cat.songs.values())
+
+    # Empty search caches results without materializing Song._text or Song._base.
+    a1 = cat.search("")
+    a2 = cat.search("")
+    assert a1 is a2
+    assert all(s._text is None and s._base is None for s in cat.songs.values())

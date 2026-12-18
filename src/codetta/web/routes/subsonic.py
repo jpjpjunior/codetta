@@ -40,6 +40,10 @@ from codetta.core.subsonic import (
     CatalogCache,
     SubsonicError,
     SubsonicStore,
+    _all,
+    _first,
+    _split,
+    _year,
     check_login,
     envelope,
     make_id,
@@ -92,7 +96,13 @@ def register(app, shared) -> None:
             store.relink(known, by_fp, gone)
 
     # "created" (Recently added in music apps) is when a song was added, not when its tags last changed.
-    cache = CatalogCache(lib_index.catalog_rows, lambda: (lib_index.version, lib_index._ready), on_build=relink, added=shared.added_dates.all)
+    cache = CatalogCache(
+        lib_index.catalog_rows,
+        lambda: (lib_index.version, lib_index._ready),
+        on_build=relink,
+        added=shared.added_dates.all,
+        scanning=lambda: lib_index._scanning,
+    )
     shared.share(music_catalog=cache)  # Your music's Albums and Songs come from it too
 
     people = shared.people
@@ -312,7 +322,7 @@ def register(app, shared) -> None:
         return [cat.album_out(a, marks=marks) for a in albums[off:off + size]]
 
     def song_genres(s) -> list[str]:
-        return [g["name"] for g in s.base.get("genres", [])]
+        return _split(_all(s.track.get("tags") or {}, "genre"))
 
     def random_songs(cat, params: dict, marks) -> list:
         genre = genre_key(params.get("genre", "")) if params.get("genre", "").strip() else ""
@@ -320,12 +330,16 @@ def register(app, shared) -> None:
         lo, hi = number(params, "fromYear", 0, 9999), number(params, "toYear", 9999, 9999)
         pool = [s for s in cat.songs.values()
                 if (not genre or any(genre_key(g) == genre for g in song_genres(s)))
-                and (not years or (s.base.get("year") and lo <= s.base["year"] <= hi))]
+                and (not years or ((yr := _year(s.track.get("tags") or {})) and lo <= yr <= hi))]
         size = number(params, "size", 10)
         return [cat.song_out(s, marks) for s in random.sample(pool, min(size, len(pool)))]
 
+    genres_cache: dict = {"cat": None, "out": []}
+
     def genres(cat) -> list:
         """One genre however its songs spell it ("Hip-Hop", "Hip Hop"), named the way most of them do."""
+        if genres_cache["cat"] is cat:
+            return genres_cache["out"]
         counts: dict[str, list] = {}
         for s in cat.songs.values():
             for g in dict.fromkeys(song_genres(s)):
@@ -336,7 +350,9 @@ def register(app, shared) -> None:
                 c[1].add(s.path)
                 c[2].add(s.album_id)
         named = [(c[0].most_common(1)[0][0], c) for c in counts.values()]
-        return [{"value": name, "songCount": len(c[1]), "albumCount": len(c[2])} for name, c in sorted(named, key=lambda x: sfold(x[0]))]
+        out = [{"value": name, "songCount": len(c[1]), "albumCount": len(c[2])} for name, c in sorted(named, key=lambda x: sfold(x[0]))]
+        genres_cache["cat"], genres_cache["out"] = cat, out
+        return out
 
     def lyrics_of(path: str) -> str:
         try:
@@ -560,8 +576,6 @@ def register(app, shared) -> None:
             listening.star("r", [a for a in artists if a in cat.artists], on)
 
     def handle(method: str, params: dict, multi: dict, request: Request) -> Response | dict:
-        cat = cache.get()
-        marks = listening.marks()
         m = method
         if m == "ping":
             return {}
@@ -571,6 +585,34 @@ def register(app, shared) -> None:
             return {"openSubsonicExtensions": EXTENSIONS}
         if m == "getMusicFolders":
             return {"musicFolders": {"musicFolder": [{"id": 1, "name": "Music"}]}}
+        if m in ("getInternetRadioStations", "getPodcasts", "getNewestPodcasts", "getShares"):
+            key = {"getInternetRadioStations": "internetRadioStations", "getPodcasts": "podcasts",
+                   "getNewestPodcasts": "newestPodcasts", "getShares": "shares"}[m]
+            return {key: {}}
+        if m == "getUser":
+            owner = current_person.get() is None
+            return {"user": {"username": username() or params.get("u") or "codetta", "scrobblingEnabled": scrobbler.ready,
+                             "adminRole": owner, "settingsRole": owner, "downloadRole": True, "uploadRole": False,
+                             "playlistRole": True, "coverArtRole": True, "commentRole": False, "podcastRole": False,
+                             "streamRole": True, "jukeboxRole": False, "shareRole": False, "videoConversionRole": False,
+                             "folder": [1]}}
+        if m in ("getScanStatus", "startScan"):
+            if m == "startScan":
+                if current_person.get() is not None:
+                    raise SubsonicError(NOT_AUTHORIZED, "Only the owner of this Codetta can start a scan.")
+                lib_index.request_rescan(force=True)
+            status = lib_index.status()
+            return {"scanStatus": {"scanning": bool(status.scanning), "count": status.files}}
+        if m == "deletePlaylist":
+            raw = need(params, "id")
+            refuse_mix(raw)
+            if not raw.isdigit() or not listening.delete_playlist(int(raw)):
+                raise SubsonicError(NOT_FOUND, "Playlist not found")
+            return {}
+        if m == "getAvatar":
+            raise SubsonicError(NOT_FOUND, "No avatar")
+
+        cat = cache.get()
         if m == "getIndexes":
             modified = int(cat.built * 1000)
             out = {"lastModified": modified, "ignoredArticles": IGNORED_ARTICLES}
@@ -595,6 +637,114 @@ def register(app, shared) -> None:
                     groups.setdefault(letter if letter.isalpha() else "#", []).append({"id": make_id("d", rel), "name": name})
                 out["index"] = [{"name": k, "artist": v} for k, v in sorted(groups.items())]
             return {"indexes": out}
+        if m == "getGenres":
+            return {"genres": {"genre": genres(cat)}}
+        if m in ("star", "unstar"):
+            star(cat, multi, m == "star")
+            return {}
+        if m == "setRating":
+            raw = need(params, "id")
+            rating = number(params, "rating", 0, 5)
+            kind = raw.partition("-")[0]
+            if kind == "s":
+                song = song_of(cat, raw)
+                listening.rate("s", song.path, rating, song.fp)
+            elif kind in ("a", "r") and (raw in cat.albums or raw in cat.artists):
+                listening.rate(kind, raw, rating)
+            else:
+                raise SubsonicError(NOT_FOUND, "Not found")
+            return {}
+        if m == "scrobble":
+            need(params, "id")
+            scrobble(cat, params, multi)
+            return {}
+        if m == "updatePlaylist":
+            raw = need(params, "playlistId")
+            refuse_mix(raw)
+            add = [song_of(cat, s).path for s in multi.get("songIdToAdd", []) if s in cat.songs]
+            pl_now = listening.playlist(int(raw)) if raw.isdigit() else None
+            # The app's indexes count the songs it was shown, which leave out entries not in the
+            # library right now: map them back to the stored positions.
+            shown = [i for i, p in enumerate(pl_now.paths if pl_now else []) if make_id("s", p) in cat.songs]
+            remove = [shown[int(i)] for i in multi.get("songIndexToRemove", []) if i.isdigit() and int(i) < len(shown)]
+            public = params.get("public")
+            if not raw.isdigit() or not listening.update_playlist(
+                    int(raw), name=params.get("name"), comment=params.get("comment"),
+                    public=None if public is None else public.lower() == "true", add=add, remove=remove):
+                raise SubsonicError(NOT_FOUND, "Playlist not found")
+            return {}
+        if m in ("savePlayQueue", "savePlayQueueByIndex"):
+            songs = [song_of(cat, s) for s in multi.get("id", []) if s in cat.songs]
+            paths = [s.path for s in songs]
+            if m == "savePlayQueue":
+                cur = params.get("current", "")
+                current = paths.index(cat.songs[cur].path) if cur in cat.songs and cat.songs[cur].path in paths else None
+            else:
+                idx = number(params, "currentIndex", -1, 10**6) if params.get("currentIndex") else None
+                current = idx if idx is not None and 0 <= idx < len(paths) else None
+            listening.save_queue(paths, current, number(params, "position", 0, 2**62), params.get("c", ""))
+            return {}
+        if m == "createBookmark":
+            song = song_of(cat, need(params, "id"))
+            listening.set_bookmark(song.path, number(params, "position", 0, 2**62), params.get("comment", ""))
+            return {}
+        if m == "deleteBookmark":
+            listening.delete_bookmark(song_of(cat, need(params, "id")).path)
+            return {}
+        if m in ("getAlbumInfo2", "getAlbumInfo"):
+            raw = need(params, "id")
+            if raw in cat.songs:
+                raw = cat.songs[raw].album_id
+            if raw not in cat.albums:
+                raise SubsonicError(NOT_FOUND, "Album not found")
+            a = cat.albums[raw]
+            info = {"notes": "", **image_urls(request, params, a.id)}
+            mbid = a.base.get("musicBrainzId")
+            if mbid:
+                info["musicBrainzId"] = mbid
+            return {"albumInfo": info}
+        if m == "getLyrics":
+            title, artist = sfold(params.get("title", "")), sfold(params.get("artist", ""))
+            if title:
+                for s in cat.songs.values():
+                    t = s.track.get("tags") or {}
+                    stitle = _first(t, "title") or s.path.rsplit("/", 1)[-1]
+                    if sfold(stitle) != title:
+                        continue
+                    artists = _all(t, "artist") or [cat.albums[s.album_id].artist]
+                    sartist = ", ".join(artists) if len(artists) > 1 else artists[0]
+                    if not artist or sfold(sartist) == artist:
+                        return {"lyrics": {"artist": sartist, "title": stitle, "value": lyrics_of(s.path)}}
+            return {"lyrics": {}}
+        if m == "getLyricsBySongId":
+            song = song_of(cat, need(params, "id"))
+            found = structured(lyrics_of(song.path), song)
+            return {"lyricsList": {"structuredLyrics": [found] if found else []}}
+        if m in ("stream", "download"):
+            song = song_of(cat, need(params, "id"))
+            target = library.resolve(song.path)
+            if not target.is_file():
+                raise SubsonicError(NOT_FOUND, "Song not found")
+            suffix = target.suffix.lower().lstrip(".")
+            if m == "stream" and store.settings.transcode:
+                plan = transcoder.plan(params.get("format"), number(params, "maxBitRate", 0, 10_000), suffix,
+                                       int((song.track.get("bitrate") or 0) / 1000), store.settings.format)
+                if plan is not None:
+                    offset = number(params, "timeOffset", 0, 10**6)
+                    chunks = transcoder.stream(target, plan, offset)
+                    if chunks is not None:
+                        # No Content-Length, even when asked to estimate one: the real size isn't known
+                        # until ffmpeg is done, and a guess too small cuts the end of the song off.
+                        return StreamingResponse(chunks, media_type=plan.content_type, headers=dict(CORS),
+                                                 background=BackgroundTask(chunks.close))
+            return FileResponse(target, media_type=CONTENT_TYPES.get(suffix, "application/octet-stream"),
+                                content_disposition_type="attachment" if m == "download" else "inline",
+                                filename=target.name if m == "download" else None, headers=CORS)
+        if m == "getCoverArt":
+            size = number(params, "size", 0, 10_000) or None
+            return cover(cat, need(params, "id"), size)
+
+        marks = listening.marks()
         if m == "getMusicDirectory":
             return {"directory": directory(cat, need(params, "id"), marks)}
         if m == "getArtists":
@@ -625,8 +775,6 @@ def register(app, shared) -> None:
             songs = [s for s in cat.songs.values() if any(genre_key(g) == want for g in song_genres(s))]
             off = number(params, "offset", 0, 10**9)
             return {"songsByGenre": {"song": [cat.song_out(s, marks) for s in songs[off:off + number(params, "count", 10)]]}}
-        if m == "getGenres":
-            return {"genres": {"genre": genres(cat)}}
         if m in ("search3", "search2"):
             artists, albums, songs = cat.search(params.get("query", ""))
 
@@ -638,32 +786,13 @@ def register(app, shared) -> None:
                 "album": [cat.album_out(a, marks=marks) for a in page(albums, "album", 20)],
                 "song": [cat.song_out(s, marks) for s in page(songs, "song", 20)]}}
         if m in ("getStarred2", "getStarred"):
-            def starred(kind, items, out):
-                got = [(marks.get(kind, {}).get(k), v) for k, v in items]
-                return [out(v) for mk, v in sorted((x for x in got if x[0] and x[0].starred), key=lambda x: -x[0].starred)]
+            def starred(kind, lookup, out):
+                got = [(mk, v) for k, mk in marks.get(kind, {}).items() if mk.starred and (v := lookup(k)) is not None]
+                return [out(v) for _, v in sorted(got, key=lambda x: -x[0].starred)]
             return {"starred2" if m.endswith("2") else "starred": {
-                "artist": starred("r", ((r.id, r) for r in cat.artists.values()), lambda r: artist_out(cat, r, request, params, marks)),
-                "album": starred("a", ((a.id, a) for a in cat.albums.values()), lambda a: cat.album_out(a, marks=marks)),
-                "song": starred("s", ((s.path, s) for s in cat.songs.values()), lambda s: cat.song_out(s, marks))}}
-        if m in ("star", "unstar"):
-            star(cat, multi, m == "star")
-            return {}
-        if m == "setRating":
-            raw = need(params, "id")
-            rating = number(params, "rating", 0, 5)
-            kind = raw.partition("-")[0]
-            if kind == "s":
-                song = song_of(cat, raw)
-                listening.rate("s", song.path, rating, song.fp)
-            elif kind in ("a", "r") and (raw in cat.albums or raw in cat.artists):
-                listening.rate(kind, raw, rating)
-            else:
-                raise SubsonicError(NOT_FOUND, "Not found")
-            return {}
-        if m == "scrobble":
-            need(params, "id")
-            scrobble(cat, params, multi)
-            return {}
+                "artist": starred("r", cat.artists.get, lambda r: artist_out(cat, r, request, params, marks)),
+                "album": starred("a", cat.albums.get, lambda a: cat.album_out(a, marks=marks)),
+                "song": starred("s", lambda p: cat.songs.get(make_id("s", p)), lambda s: cat.song_out(s, marks))}}
         if m == "getNowPlaying":
             now = time.time()
             entries = []
@@ -701,41 +830,9 @@ def register(app, shared) -> None:
             else:
                 pid = listening.create_playlist(need(params, "name"), paths)
             return {"playlist": playlist_out(cat, listening.playlist(pid), marks, with_songs=True)}
-        if m == "updatePlaylist":
-            raw = need(params, "playlistId")
-            refuse_mix(raw)
-            add = [song_of(cat, s).path for s in multi.get("songIdToAdd", []) if s in cat.songs]
-            pl_now = listening.playlist(int(raw)) if raw.isdigit() else None
-            # The app's indexes count the songs it was shown, which leave out entries not in the
-            # library right now: map them back to the stored positions.
-            shown = [i for i, p in enumerate(pl_now.paths if pl_now else []) if make_id("s", p) in cat.songs]
-            remove = [shown[int(i)] for i in multi.get("songIndexToRemove", []) if i.isdigit() and int(i) < len(shown)]
-            public = params.get("public")
-            if not raw.isdigit() or not listening.update_playlist(
-                    int(raw), name=params.get("name"), comment=params.get("comment"),
-                    public=None if public is None else public.lower() == "true", add=add, remove=remove):
-                raise SubsonicError(NOT_FOUND, "Playlist not found")
-            return {}
-        if m == "deletePlaylist":
-            raw = need(params, "id")
-            refuse_mix(raw)
-            if not raw.isdigit() or not listening.delete_playlist(int(raw)):
-                raise SubsonicError(NOT_FOUND, "Playlist not found")
-            return {}
         if m in ("getPlayQueue", "getPlayQueueByIndex"):
             key = "playQueue" if m == "getPlayQueue" else "playQueueByIndex"
             return {key: queue_out(cat, marks, by_index=m.endswith("ByIndex"))}
-        if m in ("savePlayQueue", "savePlayQueueByIndex"):
-            songs = [song_of(cat, s) for s in multi.get("id", []) if s in cat.songs]
-            paths = [s.path for s in songs]
-            if m == "savePlayQueue":
-                cur = params.get("current", "")
-                current = paths.index(cat.songs[cur].path) if cur in cat.songs and cat.songs[cur].path in paths else None
-            else:
-                idx = number(params, "currentIndex", -1, 10**6) if params.get("currentIndex") else None
-                current = idx if idx is not None and 0 <= idx < len(paths) else None
-            listening.save_queue(paths, current, number(params, "position", 0, 2**62), params.get("c", ""))
-            return {}
         if m == "getBookmarks":
             out = []
             for path, position, comment, created, changed in listening.bookmarks():
@@ -744,31 +841,6 @@ def register(app, shared) -> None:
                     out.append({"position": position, "username": username() or "codetta", "comment": comment,
                                 "created": _iso(created), "changed": _iso(changed), "entry": cat.song_out(song, marks)})
             return {"bookmarks": {"bookmark": out}}
-        if m == "createBookmark":
-            song = song_of(cat, need(params, "id"))
-            listening.set_bookmark(song.path, number(params, "position", 0, 2**62), params.get("comment", ""))
-            return {}
-        if m == "deleteBookmark":
-            listening.delete_bookmark(song_of(cat, need(params, "id")).path)
-            return {}
-        if m in ("getInternetRadioStations", "getPodcasts", "getNewestPodcasts", "getShares"):
-            key = {"getInternetRadioStations": "internetRadioStations", "getPodcasts": "podcasts",
-                   "getNewestPodcasts": "newestPodcasts", "getShares": "shares"}[m]
-            return {key: {}}
-        if m == "getUser":
-            owner = current_person.get() is None
-            return {"user": {"username": username() or params.get("u") or "codetta", "scrobblingEnabled": scrobbler.ready,
-                             "adminRole": owner, "settingsRole": owner, "downloadRole": True, "uploadRole": False,
-                             "playlistRole": True, "coverArtRole": True, "commentRole": False, "podcastRole": False,
-                             "streamRole": True, "jukeboxRole": False, "shareRole": False, "videoConversionRole": False,
-                             "folder": [1]}}
-        if m in ("getScanStatus", "startScan"):
-            if m == "startScan":
-                if current_person.get() is not None:
-                    raise SubsonicError(NOT_AUTHORIZED, "Only the owner of this Codetta can start a scan.")
-                lib_index.request_rescan(force=True)
-            status = lib_index.status()
-            return {"scanStatus": {"scanning": bool(status.scanning), "count": status.files}}
         if m in ("getArtistInfo2", "getArtistInfo"):
             raw = need(params, "id")
             kind = raw.partition("-")[0]
@@ -782,18 +854,6 @@ def register(app, shared) -> None:
                 info["musicBrainzId"] = r.mbid
             info["similarArtist"] = similar_artists(cat, r, number(params, "count", 20, 50), marks, request, params)
             return {"artistInfo2" if m.endswith("2") else "artistInfo": info}
-        if m in ("getAlbumInfo2", "getAlbumInfo"):
-            raw = need(params, "id")
-            if raw in cat.songs:
-                raw = cat.songs[raw].album_id
-            if raw not in cat.albums:
-                raise SubsonicError(NOT_FOUND, "Album not found")
-            a = cat.albums[raw]
-            info = {"notes": "", **image_urls(request, params, a.id)}
-            mbid = a.base.get("musicBrainzId")
-            if mbid:
-                info["musicBrainzId"] = mbid
-            return {"albumInfo": info}
         if m in ("getSimilarSongs2", "getSimilarSongs"):
             raw = need(params, "id")
             songs = similar(cat, raw, number(params, "count", 50), marks)
@@ -807,45 +867,14 @@ def register(app, shared) -> None:
         if m == "getTopSongs":
             want = sfold(need(params, "artist"))
             smarks = marks.get("s", {})
-            songs = [s for s in cat.songs.values() if any(sfold(a["name"]) == want for a in s.base.get("artists", []))]
-            songs.sort(key=lambda s: (-(smarks[s.path].plays if s.path in smarks else 0), s.base.get("year") or 0, s.path))
-            return {"topSongs": {"song": [cat.song_out(s, marks) for s in songs[:number(params, "count", 50)]]}}
-        if m == "getLyrics":
-            title, artist = sfold(params.get("title", "")), sfold(params.get("artist", ""))
+            songs = []
             for s in cat.songs.values():
-                o = s.base
-                if title and sfold(o["title"]) == title and (not artist or sfold(o["artist"]) == artist):
-                    return {"lyrics": {"artist": o["artist"], "title": o["title"], "value": lyrics_of(s.path)}}
-            return {"lyrics": {}}
-        if m == "getLyricsBySongId":
-            song = song_of(cat, need(params, "id"))
-            found = structured(lyrics_of(song.path), song)
-            return {"lyricsList": {"structuredLyrics": [found] if found else []}}
-        if m in ("stream", "download"):
-            song = song_of(cat, need(params, "id"))
-            target = library.resolve(song.path)
-            if not target.is_file():
-                raise SubsonicError(NOT_FOUND, "Song not found")
-            suffix = target.suffix.lower().lstrip(".")
-            if m == "stream" and store.settings.transcode:
-                plan = transcoder.plan(params.get("format"), number(params, "maxBitRate", 0, 10_000), suffix,
-                                       song.base.get("bitRate", 0), store.settings.format)
-                if plan is not None:
-                    offset = number(params, "timeOffset", 0, 10**6)
-                    chunks = transcoder.stream(target, plan, offset)
-                    if chunks is not None:
-                        # No Content-Length, even when asked to estimate one: the real size isn't known
-                        # until ffmpeg is done, and a guess too small cuts the end of the song off.
-                        return StreamingResponse(chunks, media_type=plan.content_type, headers=dict(CORS),
-                                                 background=BackgroundTask(chunks.close))
-            return FileResponse(target, media_type=CONTENT_TYPES.get(suffix, "application/octet-stream"),
-                                content_disposition_type="attachment" if m == "download" else "inline",
-                                filename=target.name if m == "download" else None, headers=CORS)
-        if m == "getCoverArt":
-            size = number(params, "size", 0, 10_000) or None
-            return cover(cat, need(params, "id"), size)
-        if m == "getAvatar":
-            raise SubsonicError(NOT_FOUND, "No avatar")
+                t = s.track.get("tags") or {}
+                artists = _all(t, "artist") or [cat.albums[s.album_id].artist]
+                if any(sfold(name) == want for name in artists):
+                    songs.append(s)
+            songs.sort(key=lambda s: (-(smarks[s.path].plays if s.path in smarks else 0), _year(s.track.get("tags") or {}) or 0, s.path))
+            return {"topSongs": {"song": [cat.song_out(s, marks) for s in songs[:number(params, "count", 50)]]}}
         raise SubsonicError(NOT_FOUND, f"Unknown method: {m}")
 
     async def gather(request: Request) -> tuple[dict, dict]:
