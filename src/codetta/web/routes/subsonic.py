@@ -42,6 +42,7 @@ from codetta.core.subsonic import (
     SubsonicStore,
     _all,
     _first,
+    _mbid,
     _split,
     _year,
     check_login,
@@ -53,6 +54,7 @@ from codetta.core.subsonic import (
 )
 from codetta.core.transcode import Transcoder
 from codetta.web.common import VERSION, SubsonicSettingsIn
+from codetta.web.routes.artists import identified
 
 IGNORED_ARTICLES = "The El La Los Las Le Les"
 MAX_LIST = 500
@@ -354,19 +356,36 @@ def register(app, shared) -> None:
         genres_cache["cat"], genres_cache["out"] = cat, out
         return out
 
+    def req_lang(request: Request) -> str:
+        first = (request.headers.get("accept-language") or "").split(",", 1)[0].split(";", 1)[0].strip()
+        return first.split("-", 1)[0].lower() or "en"
+
+    def timed_lyrics(text: str) -> bool:
+        return sum(1 for line in text.splitlines() if LRC.match(line)) >= 2
+
     def lyrics_of(path: str) -> str:
         try:
-            tags = engine.load_metadata(library.resolve(path)).tags
-        except Exception:  # noqa: BLE001 - no lyrics is an answer too
+            target = library.resolve(path)
+        except (LibraryPathError, ValueError):
             return ""
-        for key in ("lyrics", "unsyncedlyrics"):
-            if tags.get(key):
-                return str(tags[key][0])
-        try:  # a .lrc file next to the song, as Navidrome reads
-            return read_lrc(library.resolve(path))
-        except (OSError, LibraryPathError, ValueError):
+        text = ""
+        try:
+            tags = engine.load_metadata(target).tags
+            for key in ("lyrics", "unsyncedlyrics"):
+                if tags.get(key):
+                    text = "\n".join(str(v) for v in tags[key]).strip()
+                    if text:
+                        break
+        except Exception:  # noqa: BLE001 - no lyrics is an answer too
             pass
-        return ""
+        if not text or not timed_lyrics(text):  # a timed .lrc beats plain words in the tag, matching the web player
+            try:
+                beside = read_lrc(target)
+                if beside and (not text or timed_lyrics(beside)):
+                    text = beside
+            except (OSError, LibraryPathError, ValueError):
+                pass
+        return text
 
     def structured(text: str, song) -> dict | None:
         lines, synced = [], False
@@ -593,7 +612,8 @@ def register(app, shared) -> None:
             return {key: {}}
         if m == "getUser":
             owner = current_person.get() is None
-            return {"user": {"username": username() or params.get("u") or "codetta", "scrobblingEnabled": scrobbler.ready,
+            return {"user": {"username": username() or params.get("u") or "codetta",
+                             "scrobblingEnabled": scrobbler.ready or shared.lastfm.ready,
                              "adminRole": owner, "settingsRole": owner, "downloadRole": True, "uploadRole": False,
                              "playlistRole": True, "coverArtRole": True, "commentRole": False, "podcastRole": False,
                              "streamRole": True, "jukeboxRole": False, "shareRole": False, "videoConversionRole": False,
@@ -612,7 +632,24 @@ def register(app, shared) -> None:
                 raise SubsonicError(NOT_FOUND, "Playlist not found")
             return {}
         if m == "getAvatar":
-            raise SubsonicError(NOT_FOUND, "No avatar")
+            want = (params.get("username") or "").strip()
+            target = None
+            if not settings.auth:
+                if not want or want.casefold() in ("codetta", (params.get("u") or "").casefold()):
+                    target = "codetta"
+            else:
+                me = username()
+                if not want or want.casefold() == me.casefold():
+                    target = me
+                elif current_person.get() is None:
+                    person = people.get(want)
+                    if person is not None:
+                        target = person.username
+            found = shared.avatars.get(target) if target else None
+            if found is None:
+                raise SubsonicError(NOT_FOUND, "No avatar")
+            data, mime = found
+            return Response(data, media_type=mime, headers={**CORS, "Cache-Control": "private, max-age=3600"})
 
         cat = cache.get()
         if m == "getIndexes":
@@ -700,7 +737,19 @@ def register(app, shared) -> None:
             if raw not in cat.albums:
                 raise SubsonicError(NOT_FOUND, "Album not found")
             a = cat.albums[raw]
-            info = {"notes": "", **image_urls(request, params, a.id)}
+            notes = ""
+            artist_info = getattr(shared, "artist_info", None)
+            if artist_info is not None:
+                group = _mbid(a.tags, "musicbrainz_releasegroupid")
+                release = _mbid(a.tags, "musicbrainz_albumid")
+                if group or release:
+                    try:
+                        found = artist_info.album_bio(group, release, req_lang(request))
+                    except Exception:  # noqa: BLE001 - notes are optional
+                        found = None
+                    if found and found.get("text"):
+                        notes = found["text"]
+            info = {"notes": notes, **image_urls(request, params, a.id)}
             mbid = a.base.get("musicBrainzId")
             if mbid:
                 info["musicBrainzId"] = mbid
@@ -797,10 +846,9 @@ def register(app, shared) -> None:
                 "song": starred("s", lambda p: cat.songs.get(make_id("s", p)), lambda s: cat.song_out(s, marks))}}
         if m == "getNowPlaying":
             now = time.time()
+            name = username() or "codetta"
             entries = []
-            names = [owner_name() or "codetta"] + [p.username for p in people.list()]
-            playing = [(name, kv) for name, st in zip(names, listening.hub.all(), strict=False) for kv in list(st.now_playing.items())]
-            for name, (client, (path, since)) in playing:
+            for client, (path, since) in list(listening.now_playing.items()):
                 song = cat.songs.get(make_id("s", path))
                 if song is None or now - since > 20 * 60:
                     continue
@@ -851,7 +899,18 @@ def register(app, shared) -> None:
             if raw not in cat.artists:
                 raise SubsonicError(NOT_FOUND, "Artist not found")
             r = cat.artists[raw]
-            info = {"biography": "", **image_urls(request, params, r.id)}
+            biography = ""
+            artist_info = getattr(shared, "artist_info", None)
+            if artist_info is not None:
+                own_albums = [cat.albums[aid] for aid in (r.albums or r.appears) if aid in cat.albums]
+                if r.mbid or any(identified(a.tags) for a in own_albums):
+                    try:
+                        found = artist_info.bio(r.name, r.mbid, [a.name for a in own_albums], req_lang(request))
+                    except Exception:  # noqa: BLE001 - bio is optional
+                        found = None
+                    if found and found.get("text"):
+                        biography = found["text"]
+            info = {"biography": biography, **image_urls(request, params, r.id)}
             if r.mbid:
                 info["musicBrainzId"] = r.mbid
             info["similarArtist"] = similar_artists(cat, r, number(params, "count", 20, 50), marks, request, params)

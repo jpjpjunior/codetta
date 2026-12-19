@@ -319,3 +319,46 @@ def test_a_library_manager_changes_the_music_with_their_own_account(env):
     # The setting survives a restart (people.json)
     from codetta.core.people import People
     assert People(env["config"] / "people.json", env["config"] / "people").by_id(pid).manager is True
+
+
+def test_subsonic_now_playing_and_avatars_stay_private_between_household_members(env):
+    """A household listener's getNowPlaying and getAvatar never expose what another person is playing
+    or another person's profile picture."""
+    import io
+    from PIL import Image
+
+    owner, sam = env["owner"], env["sam"]
+    owner_pw = owner.put("/api/subsonic", json={"enabled": True}).json()["password"]
+    sam_pw = sam.get("/api/me/music-apps").json()["password"]
+    songs = rest(owner, "search3", "owner", owner_pw, query="")["searchResult3"]["song"]
+    assert len(songs) >= 2
+    assert owner.get("/rest/scrobble", params={"u": "owner", "p": owner_pw, "f": "json", "id": songs[0]["id"],
+                                               "submission": "false", "c": "Symfonium"}).json()["subsonic-response"]["status"] == "ok"
+    assert owner.get("/rest/scrobble", params={"u": "sam", "p": sam_pw, "f": "json", "id": songs[1]["id"],
+                                               "submission": "false", "c": "Narjo"}).json()["subsonic-response"]["status"] == "ok"
+
+    owner_now = rest(owner, "getNowPlaying", "owner", owner_pw)["nowPlaying"].get("entry", [])
+    sam_now = rest(owner, "getNowPlaying", "sam", sam_pw)["nowPlaying"].get("entry", [])
+    assert [(e["username"], e["id"]) for e in owner_now] == [("owner", songs[0]["id"])]
+    assert [(e["username"], e["id"]) for e in sam_now] == [("sam", songs[1]["id"])]
+
+    def make_jpg(color):
+        buf = io.BytesIO()
+        Image.new("RGB", (24, 24), color).save(buf, "JPEG")
+        return buf.getvalue()
+
+    owner_img, sam_img = make_jpg((200, 10, 10)), make_jpg((10, 200, 10))
+    assert owner.put("/api/account/avatar", content=owner_img).status_code == 200
+    assert sam.put("/api/account/avatar", content=sam_img).status_code == 200
+
+    # Sam can fetch their own avatar, never the owner's
+    r_sam = owner.get("/rest/getAvatar", params={"u": "sam", "p": sam_pw, "f": "json", "username": "sam"})
+    assert r_sam.status_code == 200 and r_sam.content == sam_img
+    r_leak = owner.get("/rest/getAvatar", params={"u": "sam", "p": sam_pw, "f": "json", "username": "owner"})
+    assert r_leak.status_code == 200 and r_leak.json()["subsonic-response"]["error"]["code"] == 70
+    # Owner gets their own avatar (and can fetch a household member's by username)
+    r_owner = owner.get("/rest/getAvatar", params={"u": "owner", "p": owner_pw, "f": "json", "username": "owner"})
+    assert r_owner.status_code == 200 and r_owner.content == owner_img
+    r_owner_sam = owner.get("/rest/getAvatar", params={"u": "owner", "p": owner_pw, "f": "json", "username": "sam"})
+    assert r_owner_sam.status_code == 200 and r_owner_sam.content == sam_img
+

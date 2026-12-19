@@ -84,8 +84,9 @@ Each also comes as `.svg` and `.webp`. They're in the repository under
 ```
 
 **Can several people use it?**
-There's one account per Codetta instance for now. You can stay signed in on as
-many devices as you like.
+Yes. You can add people in your household (listeners or library managers), each
+with their own favourites, plays, playlists, play queue and music-app sign-in —
+see [Sharing with your household](features.md#sharing-with-your-household).
 
 **My music app doesn't show the change yet.**
 Most servers only notice changes on their next library scan. Start a scan in
@@ -98,7 +99,6 @@ change from Activity.
 
 ## Known limitations
 
-- One account per Codetta instance.
 - Raw `.aac` files (AAC outside an `.m4a`) aren't supported: they have no proper place for tags.
 - Custom tag names (beyond Codetta's field list) work in FLAC, Ogg, Opus, WavPack and WMA files, not in ID3 or MP4 formats.
 

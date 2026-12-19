@@ -617,3 +617,139 @@ def test_subsonic_defers_catalog_and_keeps_song_base_lazy(client, monkeypatch):
     a2 = cat.search("")
     assert a1 is a2
     assert all(s._text is None and s._base is None for s in cat.songs.values())
+
+
+def test_song_includes_bit_depth_for_lossless_only(client):
+    pw = turn_on(client)
+    _, _, songs = first_song_ids(client, pw)
+    song = j(client, "getSong", pw, id=songs[0])["song"]
+    assert song["bitDepth"] == 16
+    cat = Catalog([("A/B/01.mp3", 1000, 1.0, {"tags": {"title": ["T"], "artist": ["A"], "album": ["B"]}, "duration": 10, "bits": None})])
+    lossy = next(iter(cat.songs.values()))
+    assert "bitDepth" not in cat.song_out(lossy)
+
+
+def test_timed_lrc_beats_plain_embedded_lyrics_in_subsonic(client, album_dir):  # noqa: F811
+    from mutagen.flac import FLAC
+    song_file = album_dir / "Coda Tester" / "Fixture Album" / "01.flac"
+    lrc_file = song_file.with_suffix(".lrc")
+    f = FLAC(song_file)
+    f["lyrics"] = ["Plain first line\nPlain second line"]
+    f.save()
+    lrc_file.write_text("[00:01.00]Synced line one\n[00:05.50]Synced line two\n", encoding="utf-8")
+    pw = turn_on(client)
+    _, _, songs = first_song_ids(client, pw)
+    got = j(client, "getLyricsBySongId", pw, id=songs[0])["lyricsList"]["structuredLyrics"]
+    assert len(got) == 1 and got[0]["synced"] is True
+    assert [line["value"] for line in got[0]["line"]] == ["Synced line one", "Synced line two"]
+    # Plain .lrc does not beat plain embedded lyrics
+    lrc_file.write_text("Plain sidecar\nLine two\n", encoding="utf-8")
+    got = j(client, "getLyricsBySongId", pw, id=songs[0])["lyricsList"]["structuredLyrics"]
+    assert got[0]["synced"] is False and got[0]["line"][0]["value"] == "Plain first line"
+    # Timed embedded lyrics beat a timed .lrc
+    f["lyrics"] = ["[00:02.00]Embedded synced one\n[00:04.00]Embedded synced two"]
+    f.save()
+    lrc_file.write_text("[00:01.00]Sidecar synced\n[00:05.00]Sidecar two\n", encoding="utf-8")
+    got = j(client, "getLyricsBySongId", pw, id=songs[0])["lyricsList"]["structuredLyrics"]
+    assert got[0]["synced"] is True and got[0]["line"][0]["value"] == "Embedded synced one"
+
+
+def test_artist_and_album_info_return_wikipedia_bios_when_enabled(album_dir, tmp_path):  # noqa: F811
+    import urllib.parse
+    from codetta.core.engine import MetadataEngine
+
+    artist_mbid = "11111111-1111-1111-1111-111111111111"
+    rg_mbid = "22222222-2222-2222-2222-222222222222"
+    rel_mbid = "33333333-3333-3333-3333-333333333333"
+    engine = MetadataEngine()
+    for p in sorted((album_dir / "Coda Tester" / "Fixture Album").iterdir()):
+        engine.update_tags(p, {
+            "musicbrainz_albumartistid": artist_mbid,
+            "musicbrainz_releasegroupid": rg_mbid,
+            "musicbrainz_albumid": rel_mbid,
+        })
+
+    calls = []
+
+    def fake_mb(url):
+        calls.append(url)
+        path = urllib.parse.urlparse(url).path
+        if path.endswith(f"/artist/{artist_mbid}"):
+            return {"id": artist_mbid, "name": "Coda Tester", "relations": [
+                {"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q1001"}}]}
+        if path.endswith(f"/release/{rel_mbid}"):
+            return {"id": rel_mbid, "release-group": {"id": rg_mbid, "title": "Fixture Album"}}
+        if path.endswith(f"/release-group/{rg_mbid}"):
+            return {"id": rg_mbid, "relations": [
+                {"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q2002"}}]}
+        return None
+
+    def fake_wiki(url):
+        calls.append(url)
+        if url.endswith("/Q1001.json"):
+            return {"entities": {"Q1001": {"sitelinks": {"enwiki": {"title": "Coda Tester"}, "eswiki": {"title": "Coda Tester (ES)"}}}}}
+        if url.endswith("/Q2002.json"):
+            return {"entities": {"Q2002": {"sitelinks": {"enwiki": {"title": "Fixture Album"}}}}}
+        if "en.wikipedia.org" in url and "Coda_Tester" in url:
+            return {"extract": "Coda Tester is a test artist."}
+        if "es.wikipedia.org" in url and "Coda_Tester_%28ES%29" in url:
+            return {"extract": "Coda Tester es un artista de prueba."}
+        if "en.wikipedia.org" in url and "Fixture_Album" in url:
+            return {"extract": "Fixture Album is a studio album."}
+        return None
+
+    app = create_app(Settings(music_dir=album_dir, config_dir=tmp_path / "config"), fetch_mb=fake_mb, fetch_wiki=fake_wiki)
+    with TestClient(app) as c:
+        c.post("/api/auth/setup", json={"username": "owner", "password": PASSWORD})
+        for _ in range(200):
+            if c.get("/api/search", params={"q": "opening"}).json().get("tracks"):
+                break
+            time.sleep(0.05)
+        pw = turn_on(c)
+        artist, album, _ = first_song_ids(c, pw)
+        # Connections off by default: empty bio/notes, zero network calls
+        assert j(c, "getArtistInfo2", pw, id=artist)["artistInfo2"]["biography"] == ""
+        assert j(c, "getAlbumInfo2", pw, id=album)["albumInfo"]["notes"] == ""
+        assert not calls
+        # Turn on MusicBrainz + Wikipedia: bios populate and honor Accept-Language
+        c.put("/api/connections", json={"enabled": {"musicbrainz": True, "wikipedia": True}})
+        assert j(c, "getArtistInfo2", pw, id=artist)["artistInfo2"]["biography"] == "Coda Tester is a test artist."
+        es = c.get("/rest/getArtistInfo2", params={"u": "owner", "p": pw, "f": "json", "id": artist},
+                   headers={"Accept-Language": "es-MX,es;q=0.9"}).json()["subsonic-response"]["artistInfo2"]
+        assert es["biography"] == "Coda Tester es un artista de prueba."
+        assert j(c, "getAlbumInfo2", pw, id=album)["albumInfo"]["notes"] == "Fixture Album is a studio album."
+
+
+def test_get_avatar_serves_uploaded_profile_picture(client):
+    import io
+    from PIL import Image
+    pw = turn_on(client)
+    _, body = call(client, "getAvatar", pw, username="owner")
+    assert body["status"] == "failed" and body["error"]["code"] == 70
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), (20, 140, 220)).save(buf, "JPEG")
+    data = buf.getvalue()
+    assert client.put("/api/account/avatar", content=data).status_code == 200
+    r, _ = call(client, "getAvatar", pw, username="owner")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content == data
+    r2, _ = call(client, "getAvatar", pw)
+    assert r2.status_code == 200 and r2.content == data
+
+
+def test_get_user_scrobbling_enabled_reflects_lastfm(album_dir, tmp_path):  # noqa: F811
+    from tests.test_lastfm import FakeLastfm, KEY, SECRET
+    lfm = FakeLastfm()
+    app = create_app(Settings(music_dir=album_dir, config_dir=tmp_path / "config"), lastfm_post=lfm)
+    with TestClient(app) as c:
+        c.post("/api/auth/setup", json={"username": "owner", "password": PASSWORD})
+        pw = turn_on(c)
+        assert j(c, "getUser", pw)["user"]["scrobblingEnabled"] is False
+        c.put("/api/connections", json={"enabled": {"lastfm": True}})
+        assert c.put("/api/lastfm/app", json={"key": KEY, "secret": SECRET}).status_code == 200
+        assert c.post("/api/lastfm/connect").status_code == 200
+        lfm.approved = True
+        assert c.post("/api/lastfm/finish").status_code == 200
+        assert j(c, "getUser", pw)["user"]["scrobblingEnabled"] is True
+        c.put("/api/connections", json={"enabled": {"lastfm": False}})
+        assert j(c, "getUser", pw)["user"]["scrobblingEnabled"] is False
+
