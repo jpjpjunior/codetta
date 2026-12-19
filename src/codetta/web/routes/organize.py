@@ -54,12 +54,20 @@ def register(app, shared) -> None:
         own = library.own_folders()
         lib_roots = {f["name"] for f in own}
         ro_roots = {f["name"] for f in own if not f["writable"]}
+        writable_roots = {f["name"] for f in own if f["writable"]}
+        target_lib = (body.library or "").strip().strip("/")
+        if target_lib:
+            if target_lib not in lib_roots:
+                raise HTTPException(422, f"There's no library called “{target_lib}”.")
+            if target_lib not in writable_roots:
+                raise HTTPException(409, "That library is read-only.")
         sources, errors = [], []
         for rel in rels:
             try:
                 meta = engine.load_metadata(library.resolve(rel))
                 top = rel.split("/", 1)[0] if "/" in rel else ""
-                sources.append(Source(rel, meta.tags, meta.format or "", top if top in lib_roots else "", sound_of(meta)))
+                src_lib = target_lib or (top if top in lib_roots else "")
+                sources.append(Source(rel, meta.tags, meta.format or "", src_lib, sound_of(meta)))
             except (MetadataError, LibraryPathError, OSError) as exc:
                 errors.append(Move(rel, rel, "error", str(exc)))
         moves = plan_moves(library.resolve, sources, pattern, library_roots=lib_roots)

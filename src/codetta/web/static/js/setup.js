@@ -341,12 +341,17 @@ async function renderSetupStep(step) {
   } else if (step === "inbox") {
     let root = { folders: [] };
     let external = { available: false };
+    let libraries = [];
     try { root = await api("GET", "/api/browse?path="); } catch { /* no library yet */ }
-    try { external = (await api("GET", "/api/inbox")).external; } catch { /* keep the default */ }
+    try {
+      const d = await api("GET", "/api/inbox");
+      external = d.external || external;
+      libraries = d.libraries || [];
+    } catch { /* keep the defaults */ }
     setKids(form, setupLogo(), stepCount(),
       h("h1", {}, "Where does new music arrive?"),
       h("p", { class: "auth-sub" }, "Pick the folder your downloads or rips land in (slskd's downloads folder, for example). Codetta treats it as an inbox: it finds each new album and files it into your music folder with your folder pattern. Nothing moves until you say so (unless you allow it below)."),
-      inboxSettingsFields({ folder: "", auto: false, watch: false }, root.folders, external),
+      inboxSettingsFields({ folder: "", library: "", auto: false, watch: false }, root.folders, external, libraries),
       h("button", { class: "btn primary auth-submit", type: "submit", id: "setup-inbox-go", disabled: true }, "Use this folder"),
       h("button", { class: "link-btn setup-skip", type: "button", onclick: () => finishStep(step) }, "Not now"),
       h("p", { class: "auth-foot" }, "You can set this up or change it later from the Inbox button in the top bar."));
@@ -388,13 +393,23 @@ export function confidenceChooser(where) {
 export const inboxLabel = (folder) => (folder === "@inbox" ? "your downloads folder" : folder.replace(/^@inbox\//, "Downloads/"));
 
 /** The inbox's settings fields (used in setup and in the Inbox screen). */
-export function inboxSettingsFields(s, folders, external = { available: false }) {
+export function inboxSettingsFields(s, folders, external = { available: false }, libraries = []) {
   const chosen = s.folder || (external.available ? "@inbox" : "");
   const select = h("select", { name: "inbox-folder", "aria-label": "Inbox folder" },
     !external.available ? h("option", { value: "" }, "Choose a folder…") : null,
     external.available ? h("option", { value: "@inbox", selected: chosen === "@inbox" }, `Your downloads folder (${external.path || "/inbox"}) · recommended`) : null,
     folders.length ? h("optgroup", { label: "Or a folder inside your music folder" },
       folders.map((f) => h("option", { value: f.path, selected: f.path === chosen }, f.name))) : null);
+  const writableLibs = (libraries || []).filter((l) => l.writable);
+  const chosenLib = s.library || "";
+  const showLib = writableLibs.length > 0 || !!chosenLib;
+  const orgToggle = h("input", { type: "checkbox", role: "switch", name: "inbox-organize", checked: s.organize !== false });
+  const libSelect = showLib ? h("select", { name: "inbox-library", "aria-label": "File into library", disabled: !orgToggle.checked },
+    h("option", { value: "", selected: !chosenLib }, "Music folder root"),
+    writableLibs.map((l) => h("option", { value: l.name, selected: l.name === chosenLib, translate: "no" }, l.name)),
+    chosenLib && !writableLibs.some((l) => l.name === chosenLib)
+      ? h("option", { value: chosenLib, selected: true, translate: "no" }, chosenLib) : null) : null;
+  if (libSelect) orgToggle.addEventListener("change", () => { libSelect.disabled = !orgToggle.checked; });
   // Found or not: so you know where to send new music, and when something's mounted wrong.
   const status = h("p", { class: "inbox-found", role: "status" });
   const showStatus = () => {
@@ -439,12 +454,17 @@ export function inboxSettingsFields(s, folders, external = { available: false })
       h("span", { class: "switch-text" },
         h("span", { class: "switch-title" }, "Move filed albums into your library"),
         h("span", { class: "switch-sub" }, "Renamed and put in folders with your folder pattern. Off: albums are tagged but stay in the inbox folder.")),
-      h("input", { type: "checkbox", role: "switch", name: "inbox-organize", checked: s.organize !== false })));
+      orgToggle),
+    libSelect ? h("label", { class: "field" },
+      h("span", { class: "field-label" }, "File into library"),
+      libSelect,
+      h("span", { class: "hint" }, "Which mounted library filed albums are moved into.")) : null);
 }
 
 export function readInboxFields(root) {
   return {
     folder: $('[name="inbox-folder"]', root).value,
+    library: $('[name="inbox-library"]', root)?.value || "",
     auto: $('[name="inbox-auto"]', root).checked,
     watch: $('[name="inbox-watch"]', root).checked,
     organize: $('[name="inbox-organize"]', root)?.checked ?? true,

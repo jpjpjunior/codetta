@@ -200,7 +200,7 @@ def register(app, shared) -> None:
         if g.upgrade and not notes:
             notes.extend(set_aside(g.upgrade))
         if inbox.settings.organize or g.upgrade:
-            org = organize_apply(OrganizeIn(paths=g.paths))
+            org = organize_apply(OrganizeIn(paths=g.paths, library=inbox.settings.library or None))
             ok = [r for r in org["results"] if r["ok"]]
             if ok:
                 moved_to = ok[0]["dst"].rsplit("/", 1)[0]
@@ -398,9 +398,10 @@ def register(app, shared) -> None:
                 # A downloads folder mounted outside the music folder (e.g. slskd's), offered first.
                 "external": {"available": library.inbox_available(),
                              "path": str(settings.inbox_dir) if settings.inbox_dir else None},
+                "libraries": [{"name": f["name"], "writable": f["writable"]} for f in library.own_folders()],
                 "downloading": sum(g.status == DOWNLOADING for g in groups),
-                "settings": {"folder": folder, "auto": inbox.settings.auto, "organize": inbox.settings.organize,
-                             "watch": inbox.settings.watch},
+                "settings": {"folder": folder, "library": inbox.settings.library, "auto": inbox.settings.auto,
+                             "organize": inbox.settings.organize, "watch": inbox.settings.watch},
                 "folder_exists": exists,
                 "online": connections.enabled("musicbrainz"),
                 "running": running, "counts": counts,
@@ -435,10 +436,18 @@ def register(app, shared) -> None:
         if not library.resolve(folder).is_dir():
             raise HTTPException(422, "The downloads folder isn't mounted (see CODETTA_INBOX_DIR)." if folder.startswith("@")
                                 else f"There's no folder called “{folder}” in your music folder.")
+        target_lib = body.library.strip().strip("/")
+        if target_lib:
+            own = {f["name"]: f for f in library.own_folders()}
+            if target_lib not in own:
+                raise HTTPException(422, f"There's no library called “{target_lib}”.")
+            if not own[target_lib]["writable"]:
+                raise HTTPException(409, "That library is read-only.")
         with inbox.lock:
             if folder != inbox.settings.folder:
                 inbox.groups.clear()
-            inbox.settings.folder, inbox.settings.auto = folder, body.auto
+            inbox.settings.folder, inbox.settings.library = folder, target_lib
+            inbox.settings.auto = body.auto
             inbox.settings.organize, inbox.settings.watch = body.organize, body.watch
             try:
                 inbox.save()

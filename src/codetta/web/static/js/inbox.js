@@ -53,7 +53,7 @@ export async function inboxSettings() {
   catch (err) { return h("p", { class: "error-box" }, err.message); }
   const form = h("form", { class: "inbox-settings set-pad" },
     h("p", { class: "hint set-lead" }, "The folder new music lands in (downloads, rips). Codetta finds each album on MusicBrainz and files it into your music folder."),
-    inboxSettingsFields(d.settings, root.folders, d.external),
+    inboxSettingsFields(d.settings, root.folders, d.external, d.libraries),
     h("div", { class: "set-actions" }, h("button", { class: "btn primary", type: "submit" }, "Save")));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -124,7 +124,7 @@ function renderInbox() {
         h("p", { class: "mb-lead" }, d.settings.folder && !d.folder_exists
           ? `The inbox folder (${inboxLabel(d.settings.folder)}) isn't there any more${d.settings.folder.startsWith("@") ? ": is it still mounted?" : "."} Choose another.`
           : "Pick the folder new music lands in (downloads, rips). Codetta finds each album and files it into your music folder with your folder pattern."),
-        inboxSettingsFields(d.settings, root.folders, d.external),
+        inboxSettingsFields(d.settings, root.folders, d.external, d.libraries),
         h("div", { class: "inbox-settings-actions" },
           d.settings.folder && d.folder_exists ? h("button", { class: "btn", type: "button", onclick: () => { inboxState.settingsOpen = false; renderInbox(); } }, "Cancel") : null,
           h("button", { class: "btn primary", type: "submit", disabled: !d.settings.folder }, "Save")));

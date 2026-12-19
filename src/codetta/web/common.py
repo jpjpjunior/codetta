@@ -390,6 +390,7 @@ class OrganizeIn(BaseModel):
     folder: str | None = Field(default=None, max_length=MAX_PATH_CHARS)  # ...or the audio files in this folder
     recursive: bool = False  # ...and its subfolders
     pattern: str | None = Field(default=None, max_length=10_000)  # None: the saved pattern (a whole Picard script fits)
+    library: str | None = Field(default=None, max_length=255)  # target library root for files outside a library
 
 
 class MatchingIn(BaseModel):
@@ -398,6 +399,7 @@ class MatchingIn(BaseModel):
 
 class InboxSettingsIn(BaseModel):
     folder: str = Field(max_length=1000)
+    library: str = Field("", max_length=255)
     auto: bool = False
     organize: bool = True
     watch: bool = False
