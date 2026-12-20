@@ -1055,10 +1055,11 @@ def register(app, shared) -> None:
 
     @app.get("/api/yours")
     def yours(view: str = Query("", max_length=20), id: int = Query(0, ge=0),
-              genre: str = Query("", max_length=300), album: str = Query("", max_length=2000)) -> dict:
+              genre: str = Query("", max_length=300), album: str = Query("", max_length=2000),
+              era: str = Query("", max_length=20)) -> dict:
         """Your music: the overview (counts and playlists), or one list as tracks: "starred",
         "most" (played), "recent" (played), "playlist" (``id``), "genres", one "genre" (``genre``),
-        or one "album" (``album``, its ID): its songs in order, with audio quality badges."""
+        one "era" (``era``, a decade like "1990s" or a year like "2023"), or one "album" (``album``)."""
         shared.require_library()
         songs = listening.marks().get("s", {})
 
@@ -1080,7 +1081,7 @@ def register(app, shared) -> None:
             return {**mix_summary(m, cat), "tracks": tracks,
                     "total": len(tracks), "plays": {t["path"]: songs[t["path"]].plays for t in tracks if t["path"] in songs},
                     "starred": [t["path"] for t in tracks if t["path"] in songs and songs[t["path"]].starred]}
-        if view in ("", "albums", "songs", "genres", "genre"):
+        if view in ("", "albums", "songs", "genres", "genre", "era"):
             lib = library_now()
             if view == "":
                 # Recently added: when files arrived (a tag edit doesn't count). Recently updated: last changed.
@@ -1099,6 +1100,27 @@ def register(app, shared) -> None:
                 return {"name": "Albums", "albums": lib["albums"], "tracks": []}
             if view == "genres":
                 return {"name": "Genres", "genres": genres_with_plays(lib), "tracks": []}
+            if view == "era":
+                raw = era.strip().lower()
+                if len(raw) == 5 and raw.endswith("s") and raw[:4].isdigit() and int(raw[:4]) % 10 == 0:
+                    lo, hi, label = int(raw[:4]), int(raw[:4]) + 9, f"{int(raw[:4])}s"
+                elif len(raw) == 4 and raw.isdigit() and 1900 <= int(raw) <= 2099:
+                    lo = hi = int(raw)
+                    label = str(lo)
+                else:
+                    raise HTTPException(404, "No music from that era")
+                cat = shared.music_catalog.get()
+                from codetta.web.routes.stats import _song_year
+                era_albums = [a for a in lib["albums"] if a.get("year") and lo <= a["year"] <= hi]
+                found = [s for s in lib["songs"]
+                         if (yr := _song_year(s, cat.albums.get(s.album_id))) and lo <= yr <= hi]
+                if not era_albums and not found:
+                    raise HTTPException(404, "No music from that era")
+                shown = found[:SONGS_MAX]
+                return {"name": label, "era": label, "albums": era_albums,
+                        "tracks": [song_out(s) for s in shown], "total": len(found),
+                        "plays": {s.path: songs[s.path].plays for s in shown if s.path in songs},
+                        "starred": [s.path for s in shown if s.path in songs and songs[s.path].starred]}
             if view == "genre":
                 from codetta.core.genres import genre_key
                 key = genre_key(genre)

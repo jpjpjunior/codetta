@@ -3614,6 +3614,22 @@
   "Show popular songs": "Mostrar canciones populares",
   "A star beside an album's most popular songs in Home, from ListenBrainz's public listening counts (or Deezer's chart for songs without MusicBrainz IDs, when Deezer is on too). No account needed.": "Una estrella junto a las canciones más populares de un álbum en Inicio, a partir de las escuchas públicas de ListenBrainz (o la lista de Deezer para canciones sin ID de MusicBrainz, si Deezer también está activado). No hace falta cuenta.",
   "The MusicBrainz recording IDs of the songs on an album you open in Home, once a month at most (to Deezer: the album and artist names instead).": "Los ID de grabación de MusicBrainz de las canciones de un álbum que abres en Inicio, como mucho una vez al mes (a Deezer: los nombres del álbum y del artista).",
-  "Fill in this folder's tags from a Tag Preset, or make and edit presets": "Rellenar las etiquetas de esta carpeta con una plantilla, o crear y editar plantillas"
+  "Fill in this folder's tags from a Tag Preset, or make and edit presets": "Rellenar las etiquetas de esta carpeta con una plantilla, o crear y editar plantillas",
+  "Audiophile breakdown": "Desglose audiófilo",
+  "Lossy": "Con pérdida",
+  "Formats": "Formatos",
+  "Bit depth & sample rate": "Profundidad de bits y frecuencia de muestreo",
+  "Hi-Res audio": "Audio Hi-Res",
+  "Missing ReplayGain": "Sin ReplayGain",
+  "Missing lyrics": "Sin letra",
+  "Missing cover art": "Sin portada",
+  "Unmatched": "Sin emparejar",
+  "All set": "Todo listo",
+  "Search {q}": "Buscar {q}",
+  "Library timeline": "Línea temporal de la biblioteca",
+  "From {a}. Click a decade or year to browse and shuffle.": "De {a}. Haz clic en una década o año para explorar y reproducir en aleatorio.",
+  "{a} – {b}. Click any decade or year to browse and shuffle.": "{a} – {b}. Haz clic en cualquier década o año para explorar y reproducir en aleatorio.",
+  "Albums by release year": "Álbumes por año de lanzamiento",
+  "{x} without a release year.": "{x} sin año de lanzamiento."
  }
 }

@@ -21,7 +21,7 @@ import { festiveHello } from "./festive.js";
 import { openMixMaker } from "./mixmaker.js";
 import { wrappedCard } from "./wrapped.js";
 
-export const yoursKey = (view = "", id = "") => YOURS + (["playlist", "genre", "album", "mix"].includes(view) ? `${view}:${id}` : view);
+export const yoursKey = (view = "", id = "") => YOURS + (["playlist", "genre", "album", "mix", "era"].includes(view) ? `${view}:${id}` : view);
 const parse = (key) => {
   const at = key.indexOf(":"); // a genre's name may have ":" in it: only the first one separates
   const view = at < 0 ? key.slice(1) : key.slice(1, at);
@@ -45,6 +45,7 @@ export async function fetchYours(path) {
       yours: { view, stats: d } };
   }
   const extra = view === "playlist" ? `&id=${id}` : view === "genre" ? `&genre=${encodeURIComponent(genre)}`
+    : view === "era" ? `&era=${encodeURIComponent(album)}`
     : view === "album" || view === "mix" ? `&album=${encodeURIComponent(album)}` : "";
   const d = await api("GET", `/api/yours?view=${encodeURIComponent(view)}${extra}`);
   if (view === "mix") {
@@ -67,6 +68,11 @@ export async function fetchYours(path) {
     const all = yoursKey("genres");
     return { path, name: d.name, breadcrumbs: [...crumbs(), { name: "Genres", path: all, ui: true }, { name: d.name, path }], folders: [],
       tracks: d.tracks, skipped: 0, yours: { view, genre: d.name, albums: d.albums, plays: d.plays, starred: d.starred, total: d.total } };
+  }
+  if (view === "era") {
+    return { path, name: d.name, breadcrumbs: [...crumbs(), { name: "Stats", path: yoursKey("stats"), ui: true }, { name: d.name, path }],
+      folders: [], tracks: d.tracks, skipped: 0,
+      yours: { view, era: d.era, albums: d.albums, plays: d.plays, starred: d.starred, total: d.total } };
   }
   return { path, name: d.name, breadcrumbs: [...crumbs(), { name: d.name, path, ui: view !== "playlist" }], folders: [], tracks: d.tracks, skipped: 0,
     yours: { view, id, plays: d.plays, starred: d.starred, total: d.total, albums: d.albums || [], artists: d.artists || [] } };
@@ -451,6 +457,15 @@ export function yoursHead(f) {
         h("button", { class: "btn", type: "button", title: "Rename this genre on every song, or merge it into another",
           onclick: (e) => renameGenre(f.name, e.currentTarget, others.length > 0) }, icon("rename"), "Rename")),
       genreBio(f.name));
+  }
+  if (y.view === "era") {
+    const n = f.tracks.length;
+    const songs = y.total > n ? `The first ${n.toLocaleString()} of ${y.total.toLocaleString()} songs` : plural(n, "song");
+    return h("div", { class: "yours-head" }, h("h1", { translate: "no" }, f.name),
+      h("p", {}, y.albums.length ? `${plural(y.albums.length, "album")} · ${songs}` : songs),
+      n ? h("div", { class: "yours-tools" },
+        h("button", { class: "btn primary", type: "button", onclick: () => playAll(f.tracks, { shuffle: false }) }, icon("play"), "Play"),
+        n > 1 ? h("button", { class: "btn", type: "button", onclick: () => playAll(f.tracks, { shuffle: true }) }, icon("shuffle"), "Shuffle") : null) : null);
   }
   if (y.view === "albums" || y.view === "songs") {
     const n = y.view === "albums" ? y.albums.length : f.tracks.length;

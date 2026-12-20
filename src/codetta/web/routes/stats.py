@@ -51,9 +51,173 @@ def song_infos(cat) -> dict[str, SongInfo]:
     return out
 
 
+def _has_tag(tags: dict, *keys: str) -> bool:
+    for k in keys:
+        vals = tags.get(k)
+        if vals and any(str(v).strip() for v in (vals if isinstance(vals, list) else [vals])):
+            return True
+    return False
+
+
+def _fmt_rate(rate: int | None) -> str:
+    if not rate:
+        return ""
+    if rate >= 1_000_000:
+        return f"{rate / 1_000_000:g} MHz"
+    return f"{rate / 1000:g} kHz"
+
+
+def _song_year(song, album) -> int | None:
+    if album and getattr(album, "year", None):
+        return album.year
+    tags = (song.track or {}).get("tags") or {}
+    for k in ("date", "originaldate", "year"):
+        vals = tags.get(k)
+        if vals:
+            raw = str(vals[0] if isinstance(vals, list) else vals).strip()[:4]
+            if raw.isdigit():
+                y = int(raw)
+                if 1900 <= y <= 2099:
+                    return y
+    return None
+
+
+def library_profile(cat) -> dict:
+    """Audiophile breakdown and release-year timeline of the whole library, computed in one pass."""
+    from collections import Counter
+    from codetta.core.quality import DSD, LOSSLESS, NAMES, quality
+
+    if cat is None:
+        return {
+            "totals": {"songs": 0, "albums": 0, "artists": 0, "duration": 0, "bytes": 0},
+            "tiers": {"hires": 0, "lossless": 0, "lossy": 0, "unknown": 0},
+            "formats": [], "bit_depths": [], "sample_rates": [],
+            "curation": {"hires": 0, "missing_lyrics": 0, "missing_replaygain": 0, "missing_art": 0, "unmatched": 0},
+            "timeline": {"years": [], "decades": [], "undated_albums": 0},
+        }
+
+    tiers = Counter({"hires": 0, "lossless": 0, "lossy": 0, "unknown": 0})
+    fmt_counts: Counter[tuple[str, str, str]] = Counter()  # (display_name, query_fmt, tier)
+    bit_counts: Counter[tuple[str, str]] = Counter()       # (label, query)
+    rate_counts: Counter[int] = Counter()
+    curation = {"hires": 0, "missing_lyrics": 0, "missing_replaygain": 0, "missing_art": 0, "unmatched": 0}
+    total_dur = 0.0
+    total_bytes = 0
+    year_songs: Counter[int] = Counter()
+
+    for s in cat.songs.values():
+        t = s.track
+        if not t or t.get("error"):
+            continue
+        total_dur += float(t.get("duration") or 0)
+        total_bytes += int(getattr(s, "size", 0) or t.get("size") or 0)
+        q = quality(t)
+        tier = q["tier"] if q else "unknown"
+        tiers[tier] += 1
+        if tier == "hires":
+            curation["hires"] += 1
+
+        fmt = (t.get("format") or "").lower()
+        codec = (t.get("codec") or "").lower()
+        if fmt == "m4a":
+            fname = "ALAC" if codec.startswith("alac") else "AAC"
+            qfmt = "alac" if fname == "ALAC" else "aac"
+        elif fmt == "wma" and "lossless" in codec:
+            fname, qfmt = "WMA Lossless", "wma"
+        elif fmt:
+            fname = NAMES.get(fmt, fmt.upper())
+            qfmt = fmt
+        else:
+            fname, qfmt = "Unknown", ""
+        fmt_counts[(fname, qfmt, tier)] += 1
+
+        bits = t.get("bits")
+        if fmt in DSD:
+            bit_counts[("DSD", "format:dsf")] += 1
+        elif bits and bits >= 24:
+            bit_counts[(f"{bits}-bit", f"bits>={bits}")] += 1
+        elif bits:
+            bit_counts[(f"{bits}-bit", f"bits={bits}")] += 1
+        elif fmt in LOSSLESS or fname in ("ALAC", "WMA Lossless"):
+            bit_counts[("Lossless", "")] += 1
+        else:
+            bit_counts[("Lossy", "")] += 1
+
+        rate = t.get("sample_rate")
+        if rate:
+            rate_counts[int(rate)] += 1
+
+        tags = t.get("tags") or {}
+        if not _has_tag(tags, "lyrics", "unsyncedlyrics"):
+            curation["missing_lyrics"] += 1
+        if not _has_tag(tags, "replaygain_track_gain", "replaygain_album_gain", "r128_track_gain", "r128_album_gain"):
+            curation["missing_replaygain"] += 1
+        if not t.get("art"):
+            curation["missing_art"] += 1
+        if not _has_tag(tags, "musicbrainz_albumid", "musicbrainz_trackid"):
+            curation["unmatched"] += 1
+
+        album = cat.albums.get(s.album_id)
+        yr = _song_year(s, album)
+        if yr and 1900 <= yr <= 2099:
+            year_songs[yr] += 1
+
+    year_albums: Counter[int] = Counter()
+    undated_albums = 0
+    for a in cat.albums.values():
+        if a.year and 1900 <= a.year <= 2099:
+            year_albums[a.year] += 1
+        else:
+            undated_albums += 1
+
+    all_years = sorted(set(year_albums) | set(year_songs))
+    years_out = [{"year": y, "albums": year_albums[y], "songs": year_songs[y]} for y in all_years]
+    dec_albums: Counter[int] = Counter()
+    dec_songs: Counter[int] = Counter()
+    for y in all_years:
+        d = (y // 10) * 10
+        dec_albums[d] += year_albums[y]
+        dec_songs[d] += year_songs[y]
+    decades_out = [{"decade": d, "label": f"{d}s", "albums": dec_albums[d], "songs": dec_songs[d]}
+                   for d in sorted(dec_albums)]
+
+    # Merge format rows by display name (e.g. FLAC Hi-Res + FLAC Lossless -> FLAC, highest tier kept).
+    tier_rank = {"hires": 3, "lossless": 2, "lossy": 1, "unknown": 0}
+    merged_fmt: dict[str, dict] = {}
+    for (fname, qfmt, tier), cnt in fmt_counts.items():
+        cur = merged_fmt.get(fname)
+        if cur is None:
+            merged_fmt[fname] = {"name": fname, "query": f"format:{qfmt}" if qfmt else "", "tier": tier, "count": cnt}
+        else:
+            cur["count"] += cnt
+            if tier_rank[tier] > tier_rank[cur["tier"]]:
+                cur["tier"] = tier
+    formats_out = sorted(merged_fmt.values(), key=lambda x: (-x["count"], x["name"]))
+    bits_out = [{"label": lbl, "query": q, "count": cnt}
+                for (lbl, q), cnt in sorted(bit_counts.items(), key=lambda kv: (-kv[1], kv[0][0]))]
+    rates_out = [{"rate": r, "label": _fmt_rate(r), "count": cnt}
+                 for r, cnt in sorted(rate_counts.items(), key=lambda kv: (-kv[1], -kv[0]))[:8]]
+
+    return {
+        "totals": {
+            "songs": sum(tiers.values()),
+            "albums": len(cat.albums),
+            "artists": len(cat.artists),
+            "duration": round(total_dur),
+            "bytes": total_bytes,
+        },
+        "tiers": dict(tiers),
+        "formats": formats_out,
+        "bit_depths": bits_out,
+        "sample_rates": rates_out,
+        "curation": curation,
+        "timeline": {"years": years_out, "decades": decades_out, "undated_albums": undated_albums},
+    }
+
+
 def register(app, shared) -> None:
     settings = shared.settings
-    cache: dict = {"cat": None, "infos": {}, "tracks": {}}
+    cache: dict = {"cat": None, "infos": {}, "tracks": {}, "library": None}
     cache_lock = threading.Lock()
     jobs: dict[str, lbimport.ImportJob] = {}
     jobs_lock = threading.Lock()
@@ -63,7 +227,9 @@ def register(app, shared) -> None:
     def infos(cat) -> dict[str, SongInfo]:
         with cache_lock:
             if cache["cat"] is not cat:
-                cache.update(cat=cat, infos=song_infos(cat), tracks={x.path: x.track for x in cat.songs.values()})
+                cache.update(cat=cat, infos=song_infos(cat),
+                             tracks={x.path: x.track for x in cat.songs.values()},
+                             library=library_profile(cat))
             return cache["infos"]
 
     def who() -> str:
@@ -94,13 +260,15 @@ def register(app, shared) -> None:
         try:
             cat = shared.music_catalog.get()
             songs = infos(cat)
+            lib = cache["library"]
         except Exception:  # noqa: BLE001 - no catalogue yet (still reading the library)
             songs = {}
+            lib = library_profile(None)
         folders = top_folders(settings.music_dir)
         out = summarize(shared.listening.play_history(), songs, time.time(), period, tz, folders)
         for song in out["top_songs"]:  # the whole song, so the page can play it like any other row
             song["track"] = {**cache["tracks"].get(song["path"], {}), "path": song["path"]}
-        return {**out, "import": import_out(), "wrapped": wrapped_teaser(always=True)}
+        return {**out, "library": lib, "import": import_out(), "wrapped": wrapped_teaser(always=True)}
 
     # ---- Codetta Wrapped: your year in music (core/wrapped.py) -------------------------------------
 
