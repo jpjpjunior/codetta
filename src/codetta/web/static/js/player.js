@@ -48,6 +48,8 @@ const player = {
   smartGen: 0, // bumped whenever the queue is rebuilt or smart shuffle goes off: late answers are dropped
   // Autoplay: when the queue runs out, similar songs from the library keep playing (on unless switched off).
   autoplay: (() => { try { return localStorage.getItem("codetta-autoplay") !== "0"; } catch { return true; } })(),
+  // Repeat: off, all (loop the queue), or one (loop the current song).
+  repeat: (() => { try { const r = localStorage.getItem("codetta-repeat"); return r === "all" || r === "one" ? r : "off"; } catch { return "off"; } })(),
   played: [], // paths played this visit, oldest first: Autoplay's seeds, and what it won't repeat
   extending: null, // the Autoplay request on its way
   autoplayGen: 0, // bumped when Autoplay is switched off: an answer for an older generation is dropped
@@ -82,11 +84,14 @@ function playPos(pos) {
 
 async function playNext() {
   if (player.pos + 1 < player.order.length) { playPos(player.pos + 1); return; }
-  if (player.autoplay && await extendQueue()) { playPos(player.pos + 1); return; }
+  if (player.repeat === "all" && player.order.length) { playPos(0); return; }
+  if (player.repeat === "off" && player.autoplay && await extendQueue()) { playPos(player.pos + 1); return; }
   stopPlayer(); // the end of the queue
 }
 
-const canGoOn = () => player.pos + 1 < player.order.length || (player.autoplay && !!player.track);
+const canGoOn = () => player.pos + 1 < player.order.length
+  || (player.repeat === "all" && player.order.length > 0)
+  || (player.repeat === "off" && player.autoplay && !!player.track);
 
 /** Autoplay: add similar songs from the library to the end of the queue. True if any came. */
 function extendQueue() {
@@ -135,7 +140,7 @@ export function setAutoplayMode(m) {
   player.autoplayGen += 1;
   player.extending = null;
   player.order = player.order.filter((qi, k) => k <= player.pos || !player.queue[qi].auto);
-  if (player.autoplay && player.track && player.pos + 1 >= player.order.length) extendQueue();
+  if (player.autoplay && player.repeat === "off" && player.track && player.pos + 1 >= player.order.length) extendQueue();
   queueChanged();
 }
 
@@ -193,7 +198,7 @@ export function setAutoplay(on) {
     player.autoplayGen += 1;
     const keep = player.order.filter((qi, k) => k <= player.pos || !player.queue[qi].auto);
     player.order = keep;
-  } else if (player.track && player.pos + 1 >= player.order.length) {
+  } else if (player.repeat === "off" && player.track && player.pos + 1 >= player.order.length) {
     extendQueue();
   }
   renderPlayerSheet();
@@ -201,10 +206,152 @@ export function setAutoplay(on) {
   toast(on ? "Autoplay is on: similar songs keep playing when the queue ends." : "Autoplay is off: playback stops at the end of the queue.");
 }
 
+/** Current repeat mode: "off", "all" (the whole queue), or "one" (this song). */
+export const repeatMode = () => player.repeat;
+
+export function setRepeat(mode) {
+  const next = mode === "all" || mode === "one" ? mode : "off";
+  if (next === player.repeat) return;
+  player.repeat = next;
+  try { localStorage.setItem("codetta-repeat", next); } catch { /* private mode */ }
+  clearTimeout(gap.timer); gap.armed = null; // re-arm gapless for the new next song (or stop it on Repeat one)
+  if (next === "off" && player.autoplay && player.track && player.pos + 1 >= player.order.length) extendQueue();
+  if (player.track) lockScreen(player.track);
+  renderPlayerSheet();
+  npRender(!!(player.audio && !player.audio.paused));
+  toast(next === "all" ? "Repeat: the whole queue." : next === "one" ? "Repeat: this song." : "Repeat off.");
+}
+
+/** The repeat button goes round: off, repeat queue, repeat one song, off. */
+function nextRepeat() {
+  setRepeat(player.repeat === "off" ? "all" : player.repeat === "all" ? "one" : "off");
+}
+
+// ---- ReplayGain playback (opt-in, per-browser) --------------------------------------------------------
+// Uses a lazy Web Audio GainNode on the two <audio> elements, created only when enabled so default
+// playback stays untouched. Reads ReplayGain 2.0 tags (and Opus RFC 7845 R128_* tags, shifted +5 dB
+// from -23 LUFS to match ReplayGain's -18 LUFS reference) and prevents clipping using peak tags.
+
+const RG_KEY = "codetta-replaygain";
+export const REPLAYGAIN_MODES = { off: "Off", track: "Track", album: "Album" };
+const rg = { mode: null, ctx: null, nodes: new WeakMap(), broken: false };
+
+export function replayGainMode() {
+  if (rg.mode === null) {
+    try {
+      const m = localStorage.getItem(RG_KEY);
+      rg.mode = m === "track" || m === "album" ? m : "off";
+    } catch { rg.mode = "off"; }
+  }
+  return rg.mode;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === RG_KEY || ev.key === null) {
+      rg.mode = null;
+      if (player.audio && player.track) applyReplayGain(player.audio, player.track);
+    }
+  });
+}
+
+function rgTag(tags, key) {
+  const v = tags?.[key];
+  return Array.isArray(v) ? v[0] : v;
+}
+
+function parseGainDb(raw) {
+  if (raw == null) return null;
+  const m = String(raw).trim().match(/^([+-]?\d+(?:\.\d+)?)\s*(?:db)?$/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseR128Db(raw) {
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  if (!/^[+-]?\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n / 256 + 5 : null; // Q7.8 dB relative to -23 LUFS -> -18 LUFS
+}
+
+function parsePeak(raw) {
+  if (raw == null) return null;
+  const n = Number(String(raw).trim());
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** Linear gain multiplier for a track's tags under ``mode`` ("off", "track", or "album"). */
+export function replayGainFactor(tags, mode = replayGainMode()) {
+  if (mode === "off" || !tags) return 1;
+  const order = mode === "album" ? ["album", "track"] : ["track", "album"];
+  let db = null;
+  let peak = null;
+  for (const kind of order) {
+    db = parseGainDb(rgTag(tags, `replaygain_${kind}_gain`));
+    if (db !== null) {
+      peak = parsePeak(rgTag(tags, `replaygain_${kind}_peak`))
+        ?? parsePeak(rgTag(tags, `replaygain_${kind === "album" ? "track" : "album"}_peak`));
+      break;
+    }
+    db = parseR128Db(rgTag(tags, `r128_${kind}_gain`));
+    if (db !== null) break;
+  }
+  if (db === null) return 1;
+  const clamped = Math.max(-24, Math.min(12, db));
+  let factor = Math.pow(10, clamped / 20);
+  if (peak && factor * peak > 1) factor = 1 / peak; // anti-clipping
+  return Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
+/** Apply ReplayGain to an <audio> element. Does not create an AudioContext while mode is "off". */
+function applyReplayGain(a, track) {
+  if (!a) return;
+  const mode = replayGainMode();
+  if (mode === "off") {
+    const node = rg.nodes.get(a);
+    if (node && rg.ctx) node.gain.setValueAtTime(1, rg.ctx.currentTime);
+    return;
+  }
+  if (rg.broken) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) { rg.broken = true; return; }
+    if (!rg.ctx) rg.ctx = new Ctx();
+    let gain = rg.nodes.get(a);
+    if (!gain) {
+      const src = rg.ctx.createMediaElementSource(a);
+      gain = rg.ctx.createGain();
+      src.connect(gain);
+      gain.connect(rg.ctx.destination);
+      rg.nodes.set(a, gain);
+    }
+    gain.gain.setValueAtTime(replayGainFactor(track?.tags, mode), rg.ctx.currentTime);
+    if (rg.ctx.state === "suspended") rg.ctx.resume().catch(() => {});
+  } catch {
+    rg.broken = true;
+  }
+}
+
+export function setReplayGainMode(mode) {
+  const next = mode === "track" || mode === "album" ? mode : "off";
+  if (next === replayGainMode()) return;
+  rg.mode = next;
+  try { localStorage.setItem(RG_KEY, next); } catch { /* private mode */ }
+  if (player.audio) applyReplayGain(player.audio, player.track);
+  if (player.spare && player.spare.dataset.path) {
+    const nextTrack = nextUp();
+    if (nextTrack && nextTrack.path === player.spare.dataset.path) applyReplayGain(player.spare, nextTrack);
+    else if (next === "off") applyReplayGain(player.spare, null);
+  }
+}
+
 function playPrev() {
   const a = player.audio;
   if (a && a.currentTime > 3) { a.currentTime = 0; return; } // like every player: first back to the start
   if (player.pos > 0) playPos(player.pos - 1);
+  else if (player.repeat === "all" && player.order.length > 1) playPos(player.order.length - 1);
   else if (a) a.currentTime = 0;
 }
 
@@ -307,9 +454,20 @@ function makeAudio() {
   });
   // Only ever one of the two is heard: a spare that starts sounding outside a hand-over is stopped.
   a.addEventListener("playing", () => { if (a !== player.audio && gap.handing !== a) a.pause(); });
-  on("ended", () => (sleep.endOfSong ? stopAtSongEnd() : playNext()));
+  on("ended", () => {
+    if (sleep.endOfSong) { stopAtSongEnd(); return; }
+    if (player.repeat === "one" && player.track) {
+      player.reported = null; // another full listen counts as another play
+      a.currentTime = 0;
+      a.play().catch(() => {});
+      syncPlayer();
+      return;
+    }
+    playNext();
+  });
   on("timeupdate", sleepTick); // the sleep timer keeps time while the page is asleep too
   on("error", songFailed);
+  on("play", () => { if (rg.ctx?.state === "suspended") rg.ctx.resume().catch(() => {}); });
   on("playing", () => { trouble.tries = 0; trouble.skipped = 0; trouble.at = 0; }); // it's sounding: whatever went wrong is over
   // Told to play but no sound coming (no error either: a dropped connection, a phone that let go of the
   // download): the watchdog notices and starts it again where it was.
@@ -386,7 +544,12 @@ function songEnd(a) {
   return known - a.duration > 1 ? known : a.duration;
 }
 
-const nextUp = () => (player.pos + 1 < player.order.length ? player.queue[player.order[player.pos + 1]] : null);
+const nextUp = () => {
+  if (player.repeat === "one") return null;
+  if (player.pos + 1 < player.order.length) return player.queue[player.order[player.pos + 1]];
+  if (player.repeat === "all" && player.order.length > 1) return player.queue[player.order[0]];
+  return null;
+};
 
 function gaplessTick() {
   const a = player.audio, s = player.spare, next = nextUp();
@@ -414,6 +577,7 @@ function handOver(next) {
   if (left > 1.5) { gap.armed = null; return; }
   if (left > LEAD + 0.012) { gap.timer = setTimeout(() => handOver(next), (left - LEAD) * 1000); return; } // woke early: wait out the rest
   s.volume = a.volume;
+  applyReplayGain(s, next);
   gap.handing = s;
   s.play().then(() => {
     gap.handing = null;
@@ -432,7 +596,7 @@ function takeOver(t, from) {
   player.audio = player.spare;
   player.spare = old;
   gap.armed = null;
-  player.pos += 1;
+  player.pos = player.pos + 1 < player.order.length ? player.pos + 1 : 0;
   nowPlaying(t);
   // The old one has a moment left to play out. Then it's silenced whatever it thinks: if its clock and
   // its sound had drifted apart, it could otherwise carry on under the new song.
@@ -502,8 +666,11 @@ function sleepTick() {
 function stopAtSongEnd() {
   sleep.endOfSong = false;
   showSleep();
-  if (player.pos + 1 < player.order.length) {
-    player.pos += 1;
+  const nextPos = player.repeat === "one" ? -1
+    : player.pos + 1 < player.order.length ? player.pos + 1
+      : player.repeat === "all" && player.order.length > 1 ? 0 : -1;
+  if (nextPos >= 0) {
+    player.pos = nextPos;
     const t = player.queue[player.order[player.pos]];
     const a = player.audio;
     a.dataset.path = t.path;
@@ -625,7 +792,7 @@ function nowPlaying(t) {
   lyr.path = null; // fetched again for the new track when shown
   player.restored = false;
   lockScreen(t);
-  if (player.autoplay && player.pos + 1 >= player.order.length) extendQueue(); // ready before this one ends
+  if (player.autoplay && player.repeat === "off" && player.pos + 1 >= player.order.length) extendQueue(); // ready before this one ends
 }
 
 async function startTrack(t) {
@@ -634,6 +801,7 @@ async function startTrack(t) {
   if (player.spare && !player.spare.paused) player.spare.pause(); // a hand-over that was just starting
   a.dataset.path = t.path;
   a.src = streamUrl(t);
+  applyReplayGain(a, t);
   nowPlaying(t);
   clearTimeout(trouble.timer);
   try {
@@ -660,6 +828,7 @@ function reloadAt(t, at) {
   if (!a || player.track !== t) return;
   a.dataset.path = t.path;
   a.src = streamUrl(t) + (at > 1 ? `#t=${Math.floor(at)}` : "");
+  applyReplayGain(a, t);
   player.resumeAt = at > 1 ? at : 0;
   if (at > 1) a.addEventListener("loadedmetadata", () => { try { a.currentTime = at; } catch { /* from the top */ } }, { once: true });
   a.play().catch(() => { /* still not loading: the "error" event comes back here; not allowed: paused for a tap */ }).finally(syncPlayer);
@@ -717,6 +886,7 @@ function resumePlaying() {
   const idle = pause.at ? Date.now() - pause.at : 0;
   if (WEBKIT && !player.restored && a.currentTime > 1 && (pause.slept || idle > LONG_PAUSE)) { reloadAt(player.track, a.currentTime); return; }
   pause.nudge = WEBKIT && idle > SHORT_PAUSE;
+  applyReplayGain(a, player.track);
   a.play().catch(() => {});
 }
 
@@ -1011,6 +1181,7 @@ function npBuild() {
   // what's streaming, the panel's switch and the volume. The line of progress runs along the bar's top edge.
   e.prev = h("button", { class: "np-more np-prev", type: "button", "aria-label": "Previous song", title: "Previous", onclick: playPrev }, icon("prev"));
   e.shuffle = h("button", { class: "np-more np-toggle", type: "button", "aria-label": "Shuffle", title: "Shuffle", onclick: nextShuffle }, icon("shuffle"));
+  e.repeat = h("button", { class: "np-more np-toggle np-repeat", type: "button", "aria-label": "Repeat", title: "Repeat", onclick: nextRepeat }, icon("repeat"));
   e.auto = h("button", { class: "np-more np-toggle", type: "button", "aria-label": "Autoplay", title: "Autoplay: keep playing similar songs when the queue ends",
     onclick: () => setAutoplay(!player.autoplay) }, icon("autoplay"));
   e.fmt = h("span", { class: "np-more np-fmt" });
@@ -1032,7 +1203,7 @@ function npBuild() {
   });
   box.replaceChildren(h("div", { class: "np-inner" },
     h("div", { class: "np-left" }, e.expand, e.art, e.info, e.heart),
-    h("div", { class: "np-mid" }, e.shuffle, e.prev, e.play, e.next, e.auto, e.time),
+    h("div", { class: "np-mid" }, e.shuffle, e.prev, e.play, e.next, e.repeat, e.auto, e.time),
     h("div", { class: "np-right" }, e.fmt, e.sleep, e.panel, h("span", { class: "np-more np-volico", "aria-hidden": "true" }, icon("volume")), e.vol, e.close)), e.seek);
   box.setAttribute("role", "region");
   box.setAttribute("aria-label", "Now playing");
@@ -1101,6 +1272,7 @@ function npRender(playing) {
   e.next.disabled = !canGoOn();
   e.shuffle.classList.toggle("on", player.shuffle); e.shuffle.setAttribute("aria-pressed", String(player.shuffle));
   shuffleLook(e.shuffle);
+  repeatLook(e.repeat);
   e.auto.classList.toggle("on", player.autoplay); e.auto.setAttribute("aria-pressed", String(player.autoplay));
   e.panel.classList.toggle("on", document.documentElement.classList.contains("panel-open"));
   const facts = [(t.format || "").toUpperCase(), t.bitrate ? `${Math.round(t.bitrate / 1000)} kbps` : ""].filter(Boolean);
@@ -1313,6 +1485,7 @@ function psBuild() {
   const rest = "now"; // where a second tap on Lyrics (or Up next) goes back to
   e.lyricsBtn = h("button", { class: "ps-btn ps-tabbtn", type: "button", "aria-label": "Lyrics", onclick: () => psTab(ps.tab === "lyrics" ? rest : "lyrics") }, icon("lyrics"));
   e.queueBtn = h("button", { class: "ps-btn ps-tabbtn", type: "button", "aria-label": "Up next", onclick: () => psTab(ps.tab === "queue" ? rest : "queue") }, icon("queue"));
+  e.repeat = h("button", { class: "ps-btn ps-tabbtn ps-repeat", type: "button", "aria-label": "Repeat", onclick: nextRepeat }, icon("repeat"));
   e.sleep = sleepButton("ps-btn ps-tabbtn ps-sleep");
   // The line being sung, under the title: tap it for the full lyrics.
   e.lyricLine = h("button", { class: "ps-lyricline", type: "button", hidden: true, "aria-label": "Open the lyrics", onclick: () => psTab("lyrics") },
@@ -1328,7 +1501,7 @@ function psBuild() {
     h("div", { class: "ps-seekrow" }, e.now, e.seek, e.left, e.fmt),
     // Everything about what plays next on one row; the two panels below.
     h("div", { class: "ps-controls" }, e.shuffle, e.prev, e.play, e.next, e.autoplay),
-    h("div", { class: "ps-foot" }, e.lyricsBtn, e.queueBtn, e.sleep));
+    h("div", { class: "ps-foot" }, e.lyricsBtn, e.queueBtn, e.repeat, e.sleep));
   // Closing the player hands the two lists back to the desktop panel.
   $("#player-dialog").addEventListener("close", () => { dockPanel(); renderPlayerSheet(); });
   psSwipes($("#player-dialog"));
@@ -1413,6 +1586,7 @@ function renderPlayerSheet() {
   e.shuffle.classList.toggle("on", player.shuffle);
   e.shuffle.setAttribute("aria-pressed", String(player.shuffle));
   shuffleLook(e.shuffle);
+  repeatLook(e.repeat);
   e.autoplay.classList.toggle("on", player.autoplay);
   e.autoplay.setAttribute("aria-pressed", String(player.autoplay));
   e.next.disabled = !canGoOn();
@@ -1497,9 +1671,13 @@ function drawQueue(e) {
             : h("span", {}, `Similar to ${player.because}`),
       player.because && player.source && picked !== "artist" && picked !== "genre" ? " · " : null,
       player.source && picked !== "artist" && picked !== "genre" ? h("span", {}, `from ${player.source}`) : null));
-  const empty = player.autoplay
-    ? (player.extending ? "Finding similar songs…" : "Autoplay picks similar songs from your library when this one ends.")
-    : "Nothing after this one. Play a song in another album to queue it up, or turn on Autoplay.";
+  const empty = player.repeat === "one"
+    ? "Repeating this song."
+    : player.repeat === "all" && player.order.length > 1
+      ? "The queue starts over after this song."
+      : player.autoplay
+        ? (player.extending ? "Finding similar songs…" : "Autoplay picks similar songs from your library when this one ends.")
+        : "Nothing after this one. Play a song in another album to queue it up, or turn on Autoplay.";
   const row = (qi, k) => {
     const x = player.queue[qi];
     const name = first(x, "title") || x.name;
@@ -1538,6 +1716,21 @@ function shuffleLook(btn) {
   const name = smart ? "Smart shuffle" : "Shuffle";
   btn.setAttribute("aria-label", name);
   btn.title = smart ? "Smart shuffle: your list in random order, with songs that fit mixed in" : name;
+}
+
+/** The repeat button's look and name: off, repeat queue, or repeat one song. */
+function repeatLook(btn) {
+  const mode = player.repeat;
+  btn.classList.toggle("on", mode !== "off");
+  btn.setAttribute("aria-pressed", String(mode !== "off"));
+  const iconName = mode === "one" ? "repeat1" : "repeat";
+  if (btn.dataset.shows !== iconName) {
+    btn.dataset.shows = iconName;
+    setKids(btn, icon(iconName));
+  }
+  const label = mode === "all" ? "Repeat queue" : mode === "one" ? "Repeat one song" : "Repeat";
+  btn.setAttribute("aria-label", label);
+  btn.title = mode === "all" ? "Repeat: the whole queue" : mode === "one" ? "Repeat: this song" : "Repeat: off";
 }
 
 /** In Up next's Autoplay heading: how it's picking, and a menu to pick another way. */

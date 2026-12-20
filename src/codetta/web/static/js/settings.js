@@ -14,7 +14,7 @@ import { isPhone, folderView, setFolderView } from "./tools.js";
 import { setAdvanced, stopLogPolling } from "./editor.js";
 import { badgesOn, setBadgesOn } from "./yours.js";
 import { folderCache } from "./browse.js";
-import { AUTOPLAY_MODES, autoplayMode, autoplayModes, autoplayOn, setAutoplay, setAutoplayMode } from "./player.js";
+import { AUTOPLAY_MODES, REPLAYGAIN_MODES, autoplayMode, autoplayModes, autoplayOn, replayGainMode, setAutoplay, setAutoplayMode, setReplayGainMode } from "./player.js";
 import { MOTION_MODES, motionMode, motionModes, setMotionMode } from "./motion.js";
 import { syncAccountSettings, syncAccountTiles } from "./account.js";
 import { confidenceChooser, connectionOn, loadConnections, renderConnections } from "./setup.js";
@@ -155,6 +155,9 @@ function drawListening() {
     row("How Autoplay picks", "Codetta Mix weighs the artist, everyone featured, similar artists, era and genre together. The others go by one thing only. Smart shuffle picks the same way.",
       segmented("How Autoplay picks", autoplayModes().map((m) => [m, AUTOPLAY_MODES[m]]), autoplayMode(), setAutoplayMode),
       { keys: "autoplay mode codetta mix audiomuse same artist same genre smart shuffle radio" }),
+    row("Volume leveling (ReplayGain)", "Levels playback volume using ReplayGain tags in your files. Track makes every song equally loud; Album keeps quiet and loud tracks on an album in proportion.",
+      segmented("Volume leveling (ReplayGain)", Object.entries(REPLAYGAIN_MODES), replayGainMode(), setReplayGainMode),
+      { keys: "volume leveling replaygain loudness gain normalize track album off", local: true }),
     row("Animated covers", motionModes().includes("hover")
       ? "Big covers: the player and an album's page. Everywhere: grids and lists too. On hover: a small cover moves while your pointer rests on it. (Apple Music's covers are in Connections; a cover.mp4 in an album folder always counts.)"
       : "Big covers: the player and an album's page. Everywhere: grids and lists too. When scrolling stops: the small covers on screen move once you stop scrolling. (Apple Music's covers are in Connections; a cover.mp4 in an album folder always counts.)",

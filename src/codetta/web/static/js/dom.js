@@ -268,6 +268,8 @@ const ICONS = {
   prev: '<svg viewBox="0 0 20 20"><path d="M15.5 5.2v9.6a.6.6 0 0 1-.9.5l-6.8-4.8a.6.6 0 0 1 0-1l6.8-4.8a.6.6 0 0 1 .9.5z" fill="currentColor" stroke="none"/><rect x="4.3" y="4.5" width="2.2" height="11" rx=".9" fill="currentColor" stroke="none"/></svg>',
   autoplay: '<svg viewBox="0 0 20 20"><path d="M5.6 13.2c-1.8 0-3.1-1.4-3.1-3.2s1.3-3.2 3.1-3.2c3.1 0 5.7 6.4 8.8 6.4 1.8 0 3.1-1.4 3.1-3.2s-1.3-3.2-3.1-3.2c-3.1 0-5.7 6.4-8.8 6.4z"/></svg>',
   shuffle: '<svg viewBox="0 0 20 20"><path d="M3 6h2.4c2.6 0 3.6 1.6 4.6 4s2 4 4.6 4H17"/><path d="M3 14h2.4c1.2 0 2-.4 2.7-1.1M11.9 7.1c.7-.7 1.5-1.1 2.7-1.1H17"/><path d="m15 4 2 2-2 2M15 12l2 2-2 2"/></svg>',
+  repeat: '<svg viewBox="0 0 20 20"><path d="M14.5 3 17 5.5 14.5 8"/><path d="M3.5 10V8a2.5 2.5 0 0 1 2.5-2.5h11"/><path d="M5.5 17 3 14.5 5.5 12"/><path d="M16.5 10v2a2.5 2.5 0 0 1-2.5 2.5H3"/></svg>',
+  repeat1: '<svg viewBox="0 0 20 20"><path d="M14.5 3 17 5.5 14.5 8"/><path d="M3.5 10V8a2.5 2.5 0 0 1 2.5-2.5h11"/><path d="M5.5 17 3 14.5 5.5 12"/><path d="M16.5 10v2a2.5 2.5 0 0 1-2.5 2.5H3"/><path d="M9 8.7 10.3 7.8v4.4"/></svg>',
   lyrics: '<svg viewBox="0 0 20 20"><path d="M3.5 5h11M3.5 8.5h11M3.5 12h6"/><circle cx="13" cy="15" r="1.8"/><path d="M14.8 15V10l2.4.8"/></svg>',
   queue: '<svg viewBox="0 0 20 20"><path d="M7.5 5.5h9M7.5 10h9M7.5 14.5h9"/><circle cx="3.9" cy="5.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="3.9" cy="10" r="1.1" fill="currentColor" stroke="none"/><circle cx="3.9" cy="14.5" r="1.1" fill="currentColor" stroke="none"/></svg>',
   home: '<svg viewBox="0 0 20 20"><path d="M3.5 9.2 10 3.6l6.5 5.6v6.3A1.5 1.5 0 0 1 15 17h-2.6v-4.6H7.6V17H5a1.5 1.5 0 0 1-1.5-1.5z"/></svg>',

@@ -3614,6 +3614,19 @@
   "Show popular songs": "Mostrar canciones populares",
   "A star beside an album's most popular songs in Home, from ListenBrainz's public listening counts (or Deezer's chart for songs without MusicBrainz IDs, when Deezer is on too). No account needed.": "Una estrella junto a las canciones más populares de un álbum en Inicio, a partir de las escuchas públicas de ListenBrainz (o la lista de Deezer para canciones sin ID de MusicBrainz, si Deezer también está activado). No hace falta cuenta.",
   "The MusicBrainz recording IDs of the songs on an album you open in Home, once a month at most (to Deezer: the album and artist names instead).": "Los ID de grabación de MusicBrainz de las canciones de un álbum que abres en Inicio, como mucho una vez al mes (a Deezer: los nombres del álbum y del artista).",
-  "Fill in this folder's tags from a Tag Preset, or make and edit presets": "Rellenar las etiquetas de esta carpeta con una plantilla, o crear y editar plantillas"
+  "Fill in this folder's tags from a Tag Preset, or make and edit presets": "Rellenar las etiquetas de esta carpeta con una plantilla, o crear y editar plantillas",
+  "Levels playback volume using ReplayGain tags in your files. Track makes every song equally loud; Album keeps quiet and loud tracks on an album in proportion.": "Nivela el volumen de reproducción usando las etiquetas ReplayGain de tus archivos. Pista iguala el volumen de cada canción; Álbum mantiene la proporción entre pistas suaves y fuertes de un álbum.",
+  "Repeat": "Repetir",
+  "Repeat off.": "Repetición desactivada.",
+  "Repeat one song": "Repetir una canción",
+  "Repeat queue": "Repetir la cola",
+  "Repeat: off": "Repetir: desactivado",
+  "Repeat: the whole queue": "Repetir: toda la cola",
+  "Repeat: the whole queue.": "Repetir: toda la cola.",
+  "Repeat: this song": "Repetir: esta canción",
+  "Repeat: this song.": "Repetir: esta canción.",
+  "Repeating this song.": "Repitiendo esta canción.",
+  "The queue starts over after this song.": "La cola vuelve a empezar después de esta canción.",
+  "Volume leveling (ReplayGain)": "Nivelación de volumen (ReplayGain)"
  }
 }
