@@ -708,6 +708,12 @@ class LibraryIndex:
                 out[path] = (mtime, size, fill(path, _unpack(blob), seen))
         return out
 
+    def art_meta(self, rel: str) -> tuple[int, int, str | None] | None:
+        """(mtime_ns, size, embedded art_hash or None) for one indexed file, without unpacking its blob."""
+        with self._lock:
+            row = self.db.execute("SELECT mtime, size, art_hash FROM files WHERE path = ?", (rel,)).fetchone()
+        return (row[0], row[1], row[2]) if row is not None else None
+
     def iter_paths(self, chunk: int = 5000):
         """Every indexed track path in path order, without decompressing track blobs or checking folder covers."""
         last = ""

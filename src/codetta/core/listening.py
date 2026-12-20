@@ -183,6 +183,12 @@ class Listening:
             return self.db.execute("SELECT path, at, client FROM plays WHERE at >= ? AND at <= ? ORDER BY at",
                                    (since, until if until is not None else time.time() + 86400)).fetchall()
 
+    def play_count(self, since: float = 0, until: float | None = None) -> int:
+        """How many plays happened from ``since`` up to ``until`` (now), without loading rows."""
+        with self._lock:
+            return self.db.execute("SELECT COUNT(*) FROM plays WHERE at >= ? AND at <= ?",
+                                   (since, until if until is not None else time.time() + 86400)).fetchone()[0]
+
     def add_history(self, plays: Iterable[tuple[str, float]], client: str, same: float = 900) -> int:
         """Past plays from elsewhere (an import), into the history only: the all-time counts stay as
         they are. A play within ``same`` seconds of one already there for that song is that play, and

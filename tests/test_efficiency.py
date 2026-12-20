@@ -99,3 +99,107 @@ def test_app_code_is_always_revalidated(tmp_path):
         r = c.get("/static/app.js")
         assert r.headers.get("cache-control") == "no-cache" and r.headers.get("etag")
         assert c.get("/static/app.js", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+
+
+def test_cover_cache_deduplicates_concurrent_resizes(tmp_path, monkeypatch):
+    import io
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from PIL import Image
+    import codetta.core.covers as covers_mod
+
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 400), (120, 40, 200)).save(buf, "JPEG")
+    big = buf.getvalue()
+
+    real_resize = covers_mod.resize
+    calls = 0
+    calls_lock = threading.Lock()
+    entered = threading.Event()
+
+    def slow_resize(data: bytes, size: int):
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        entered.set()
+        time.sleep(0.05)
+        return real_resize(data, size)
+
+    monkeypatch.setattr(covers_mod, "resize", slow_resize)
+    cache = covers_mod.CoverCache(tmp_path / "cover-cache")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _: cache.get(big, "art\x1fsamehash", 120), range(6)))
+
+    assert calls == 1
+    assert all(resized and len(data) < len(big) for data, resized in results)
+
+
+def test_web_and_subsonic_share_cover_cache_and_skip_folder_cover_reads(tmp_path, monkeypatch):
+    import io
+    from PIL import Image
+    from codetta.core.engine import MetadataEngine
+
+    music = tmp_path / "music"
+    cfg = tmp_path / "config"
+    (music / "Artist" / "Embedded").mkdir(parents=True)
+    (music / "Artist" / "FolderOnly").mkdir(parents=True)
+    for name in ("01.flac", "02.flac"):
+        shutil.copy2(FIXTURES_DIR / "sample.flac", music / "Artist" / "Embedded" / name)
+    shutil.copy2(FIXTURES_DIR / "sample.flac", music / "Artist" / "FolderOnly" / "01.flac")
+
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 400), (200, 80, 40)).save(buf, "JPEG")
+    cover_bytes = buf.getvalue()
+
+    eng = MetadataEngine()
+    for name in ("01.flac", "02.flac"):
+        eng.update_artwork(music / "Artist" / "Embedded" / name, cover_bytes)
+    eng.update_artwork(music / "Artist" / "FolderOnly" / "01.flac", None)
+    (music / "Artist" / "FolderOnly" / "cover.jpg").write_bytes(cover_bytes)
+
+    app = create_app(Settings(music_dir=music, config_dir=cfg, auth=False))
+    with TestClient(app) as c:
+        c.put("/api/subsonic", json={"enabled": True})
+        sub = c.get("/api/subsonic").json()
+        # Trigger full index scan synchronously via search
+        c.get("/api/search", params={"q": "01"})
+        deadline = time.time() + 10
+        while c.get("/api/index/status").json().get("scanning") and time.time() < deadline:
+            time.sleep(0.05)
+
+        # Warm cache via track 1 on web /api/art
+        r1 = c.get("/api/art", params={"path": "Artist/Embedded/01.flac", "size": 120})
+        assert r1.status_code == 200 and r1.headers["content-type"] == "image/jpeg"
+        cached_files = list((cfg / "cover-cache").glob("*.jpg"))
+        assert len(cached_files) == 1
+
+        # Now forbid opening audio files for artwork: track 2 (same art_hash), Subsonic getCoverArt,
+        # and the folder-cover-only track must all succeed without calling read_artwork().
+        def forbid_read(*args, **kwargs):
+            raise AssertionError("read_artwork should not be called on cache hit or folder-cover-only track")
+
+        monkeypatch.setattr(MetadataEngine, "read_artwork", forbid_read)
+
+        r2 = c.get("/api/art", params={"path": "Artist/Embedded/02.flac", "size": 120})
+        assert r2.status_code == 200 and r2.content == r1.content
+
+        album_list = c.get("/rest/getAlbumList2", params={"u": "admin", "p": sub["password"], "v": "1.16.1", "c": "test", "f": "json", "type": "alphabeticalByName"}).json()
+        albums = album_list["subsonic-response"]["albumList2"]["album"]
+        emb_album = next(a for a in albums if any("Embedded" in str(v) for v in a.values()) or a.get("coverArt"))
+        rs = c.get("/rest/getCoverArt", params={"u": "admin", "p": sub["password"], "v": "1.16.1", "c": "test", "id": emb_album["coverArt"], "size": 120})
+        assert rs.status_code == 200 and rs.content == r1.content
+        assert len(list((cfg / "cover-cache").glob("*.jpg"))) == 1
+
+        rf = c.get("/api/art", params={"path": "Artist/FolderOnly/01.flac", "size": 120})
+        assert rf.status_code == 200 and rf.headers["content-type"] == "image/jpeg"
+
+
+def test_listening_play_count_matches_play_history(tmp_path):
+    from codetta.core.listening import Listening
+
+    store = Listening(tmp_path / "listening.sqlite3")
+    store.add_history([("a.flac", 1000.0), ("b.flac", 2000.0), ("c.flac", 3000.0)], "test")
+    assert store.play_count() == 3
+    assert store.play_count(since=1500.0, until=2500.0) == len(store.play_history(since=1500.0, until=2500.0)) == 1
+

@@ -10,7 +10,6 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
 from codetta.core.artwork import sniff_image_type
-from codetta.core.covers import CoverCache
 from codetta.core.engine import MetadataError
 from codetta.core.health import IMAGE_EXT
 from codetta.core.inbox import DISC_FOLDER
@@ -176,7 +175,7 @@ def register(app, shared) -> None:
 
     # --- Album art ---------------------------------------------------------------------
 
-    covers = CoverCache(settings.config_dir / "cover-cache")  # shared on disk with the music apps' covers
+    covers = shared.cover_cache  # shared in memory and on disk with the music apps' covers
 
     def folder_cover(rel: str) -> tuple[bytes | None, str]:
         """The picture a song without a cover inside uses (cover.jpg…), and a stamp that changes with it."""
@@ -191,6 +190,25 @@ def register(app, shared) -> None:
 
     shared.share(folder_cover=folder_cover)
 
+    def _folder_art_response(path: str, size: int | None) -> Response:
+        if size:
+            found = lib_index.folder_covers.for_track(path)
+            if found:
+                small = covers.cached(f"folderart\x1f{found['hash']}", size)
+                if small is not None:
+                    return Response(small, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000, immutable"})
+        data, stamp = folder_cover(path)
+        if data is None:
+            raise HTTPException(404, "This song has no cover")
+        mime = sniff_image_type(data)
+        if not mime:
+            raise HTTPException(404, "This song has no cover")
+        if size:
+            small, resized = covers.get(data, f"folderart\x1f{stamp}", size)
+            if resized:
+                return Response(small, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000, immutable"})
+        return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
     @app.get("/api/art", responses={200: {"content": {"image/jpeg": {}, "image/png": {}}}})
     def get_art(path: str = Query(..., max_length=MAX_PATH_CHARS, description="File, relative to the music folder"),
                 size: int | None = Query(None, ge=16, le=2000, description="Scaled to fit this many pixels (thumbnails)")):
@@ -199,33 +217,22 @@ def register(app, shared) -> None:
         require_library()
         song = library.resolve(path)
         key = None
+        try:
+            st = song.stat()
+        except OSError:
+            raise HTTPException(404, "This song has no cover") from None
+        meta = lib_index.art_meta(path)
+        fresh = meta is not None and meta[:2] == (st.st_mtime_ns, st.st_size)
+        if fresh and meta[2] is None:  # index verified no embedded art at this (mtime, size): skip reading the audio file
+            return _folder_art_response(path, size)
         if size:
-            try:
-                key = f"art\x1f{path}\x1f{song.stat().st_mtime_ns}"
-            except OSError:
-                raise HTTPException(404, "This song has no cover") from None
+            key = f"art\x1f{meta[2]}" if (fresh and meta[2]) else f"art\x1f{path}\x1f{st.st_mtime_ns}"
             small = covers.cached(key, size)
             if small is not None:  # made before: the audio file isn't even opened
                 return Response(small, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000, immutable"})
         art = engine.read_artwork(song)
         if art is None:  # nothing inside the song: its folder's cover.jpg (core/foldercovers.py)
-            if size:
-                found = lib_index.folder_covers.for_track(path)
-                if found:
-                    small = covers.cached(f"folderart\x1f{found['hash']}", size)
-                    if small is not None:
-                        return Response(small, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000, immutable"})
-            data, stamp = folder_cover(path)
-            if data is None:
-                raise HTTPException(404, "This song has no cover")
-            mime = sniff_image_type(data)
-            if not mime:
-                raise HTTPException(404, "This song has no cover")
-            if size:
-                small, resized = covers.get(data, f"folderart\x1f{stamp}", size)
-                if resized:
-                    return Response(small, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000, immutable"})
-            return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+            return _folder_art_response(path, size)
         if key and sniff_image_type(art.data):
             small, resized = covers.get(art.data, key, size)
             if resized:

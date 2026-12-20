@@ -86,6 +86,7 @@ from codetta.core.avatar import AvatarError, AvatarStore
 from codetta.core.oidc import Oidc, OidcError, in_group
 from codetta.core.people import People, current_person
 from codetta.core.connections import ConnectionStore
+from codetta.core.covers import CoverCache
 from codetta.core.describe import describe_file, describe_many
 from codetta.core.prefs import PrefStore
 from codetta.core.editions import EditionStore
@@ -214,6 +215,7 @@ def create_app(settings: Settings | None = None, fetch_release: Fetcher = fetch_
     engine = MetadataEngine()
     activity = ActivityLog(settings.config_dir / "activity.jsonl")
     art_store = ArtStore(settings.config_dir / "undo-art")
+    cover_cache = CoverCache(settings.config_dir / "cover-cache")
     avatars = AvatarStore(settings.config_dir / "avatars")
     prefs = PrefStore(settings.config_dir / "prefs.json")
     accounts = AccountStore(settings.config_dir / "auth.json", settings.username, settings.password)
@@ -926,7 +928,7 @@ def create_app(settings: Settings | None = None, fetch_release: Fetcher = fetch_
     shared = Shared(
         accounts=accounts, people=people, sessions=sessions, whois=whois, avatars=avatars, prefs=prefs, acoustid=acoustid, acoustid_account=acoustid_account, activity=activity, audiomuse_request=audiomuse_request,
         post_json=post_json or (lambda url, body: http_send_json(url, user_agent, body, service="ListenBrainz")),
-        listenbrainz_post=listenbrainz_post, lastfm_post=lastfm_post, art_cache=art_cache, art_info=art_info, art_store=art_store,
+        listenbrainz_post=listenbrainz_post, lastfm_post=lastfm_post, art_cache=art_cache, art_info=art_info, art_store=art_store, cover_cache=cover_cache,
         catalog_fetch=catalog_fetch, connections=connections, discogs_fetch=fetch_discogs or discogs_fetch,
         discogs_token=discogs_token, download_art=download_art, editions=editions,
         engine=engine, fetch_catalog=fetch_catalog, fingerprinter=fingerprinter, folder_out=folder_out, meter=meter,

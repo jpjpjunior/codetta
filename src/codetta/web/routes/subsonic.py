@@ -26,7 +26,6 @@ from codetta.core.artwork import sniff_image_type
 from codetta.core.auth import AuthError, LoginRateLimiter
 from codetta.core.genres import genre_key
 from codetta.core.people import current_person
-from codetta.core.covers import CoverCache
 from codetta.core.index import sfold
 from codetta.core.library import LibraryPathError, is_special, read_lrc
 from codetta.core.loudness import find_ffmpeg
@@ -74,7 +73,7 @@ def register(app, shared) -> None:
     scrobbler = shared.scrobbler
     store = SubsonicStore(settings.config_dir / "subsonic.json")
     limiter = LoginRateLimiter()
-    covers = CoverCache(settings.config_dir / "cover-cache")
+    covers = shared.cover_cache
     transcoder = Transcoder(find_ffmpeg(settings.ffmpeg))
     last_seen: dict[str, float] = {}
     asked: set[tuple[str, str]] = set()  # (app, method) already noted in the log
@@ -421,18 +420,27 @@ def register(app, shared) -> None:
             paths.insert(0, cat.albums[raw].cover)
         # Songs the index knows have no cover inside, only their folder's cover.jpg: not opened to find that out.
         from_folder = {s.path for s in songs if (s.track.get("art") or {}).get("file")}
+        art_hashes = {s.path: (s.track.get("art") or {}).get("hash") for s in songs if not (s.track.get("art") or {}).get("file")}
         for path in paths[:3]:
-            if path in from_folder and size:
-                found = lib_index.folder_covers.for_track(path)
-                fhit = covers.cached(f"folderart\x1f{found['hash']}", size) if found else None
-                if fhit is not None:
-                    return Response(fhit, media_type="image/jpeg", headers={**CORS, "Cache-Control": "private, max-age=86400"})
             try:
                 target = library.resolve(path)
-                stamp = target.stat().st_mtime_ns
+                st = target.stat()
             except Exception:  # noqa: BLE001 - try the next file
                 continue
-            key = f"{path}\x1f{stamp}"
+            meta = lib_index.art_meta(path)
+            fresh = meta is not None and meta[:2] == (st.st_mtime_ns, st.st_size)
+            if (fresh and meta[2] is None) or (path in from_folder and meta is None):
+                found = lib_index.folder_covers.for_track(path)
+                if found and size:
+                    fhit = covers.cached(f"folderart\x1f{found['hash']}", size)
+                    if fhit is not None:
+                        return Response(fhit, media_type="image/jpeg", headers={**CORS, "Cache-Control": "private, max-age=86400"})
+                data, fkey = shared.folder_cover(path)
+                if data is not None and sniff_image_type(data):
+                    return image(data, f"folderart\x1f{fkey}", size)
+                continue
+            art_hash = meta[2] if (fresh and meta[2]) else (art_hashes.get(path) if fresh else None)
+            key = f"art\x1f{art_hash}" if art_hash else f"art\x1f{path}\x1f{st.st_mtime_ns}"
             if size:
                 hit = covers.cached(key, size)
                 if hit is not None:
