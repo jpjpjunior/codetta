@@ -114,11 +114,13 @@ import assert from "node:assert/strict";
 
 // Minimal browser globals so player.js can be imported cleanly in Node.
 const store = new Map();
-globalThis.localStorage = {{
-  getItem: (k) => (store.has(k) ? store.get(k) : null),
-  setItem: (k, v) => store.set(k, String(v)),
-  removeItem: (k) => store.delete(k),
-}};
+class Storage {{
+  getItem(k) {{ return store.has(k) ? store.get(k) : null; }}
+  setItem(k, v) {{ store.set(k, String(v)); }}
+  removeItem(k) {{ store.delete(k); }}
+}}
+globalThis.Storage = Storage;
+globalThis.localStorage = new Storage();
 globalThis.Node = class Node {{}};
 const nativeFormats = new Set(["audio/flac", "audio/mpeg", 'audio/ogg; codecs="opus"']);
 const makeEl = () => ({{
