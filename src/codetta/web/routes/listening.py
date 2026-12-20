@@ -8,7 +8,7 @@ import threading
 import time
 from collections import Counter
 
-from fastapi import HTTPException, Query, Response
+from fastapi import HTTPException, Query, Request, Response
 
 from codetta.core.library import LibraryPathError
 from codetta.core.lastfm import HEX32, LastfmApp, LastfmError, LastfmScrobbler
@@ -1057,12 +1057,20 @@ def register(app, shared) -> None:
         return get_custom_mixes()
 
     @app.get("/api/yours")
-    def yours(view: str = Query("", max_length=20), id: int = Query(0, ge=0),
-              genre: str = Query("", max_length=300), album: str = Query("", max_length=2000)) -> dict:
+    def yours(request: Request, response: Response,
+              view: str = Query("", max_length=20), id: int = Query(0, ge=0),
+              genre: str = Query("", max_length=300), album: str = Query("", max_length=2000)):
         """Your music: the overview (counts and playlists), or one list as tracks: "starred",
         "most" (played), "recent" (played), "playlist" (``id``), "genres", one "genre" (``genre``),
         or one "album" (``album``, its ID): its songs in order, with audio quality badges."""
         shared.require_library()
+        if view == "albums":
+            etag = f'W/"albums-{shared.lib_index.version}"'
+            if request.headers.get("if-none-match") == etag:
+                return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+            response.headers["ETag"] = etag
+            response.headers["Cache-Control"] = "no-cache"
+            return {"name": "Albums", "albums": library_now()["albums"], "tracks": []}
         songs = listening.marks().get("s", {})
 
         def genres_with_plays(lib: dict, covers: int = 4) -> list[dict]:
@@ -1083,7 +1091,7 @@ def register(app, shared) -> None:
             return {**mix_summary(m, cat), "tracks": tracks,
                     "total": len(tracks), "plays": {t["path"]: songs[t["path"]].plays for t in tracks if t["path"] in songs},
                     "starred": [t["path"] for t in tracks if t["path"] in songs and songs[t["path"]].starred]}
-        if view in ("", "albums", "songs", "genres", "genre"):
+        if view in ("", "songs", "genres", "genre"):
             lib = library_now()
             if view == "":
                 # Recently added: when files arrived (a tag edit doesn't count). Recently updated: last changed.
@@ -1098,8 +1106,6 @@ def register(app, shared) -> None:
                         "genres": len(lib["genres"]), "top_genres": genres_with_plays(lib, covers=1),
                         "mixes": mixes_for_page(), "make_mix": make_mix_room(),
                         "wrapped": wrapped_teaser()}
-            if view == "albums":
-                return {"name": "Albums", "albums": lib["albums"], "tracks": []}
             if view == "genres":
                 return {"name": "Genres", "genres": genres_with_plays(lib), "tracks": []}
             if view == "genre":

@@ -419,7 +419,12 @@ class LibraryIndex:
                 db = None
         if db is None:
             db = sqlite3.connect(":memory:", check_same_thread=False)
-        db.execute("PRAGMA cache_size=-8000")
+        else:
+            try:
+                db.execute("PRAGMA mmap_size=67108864")  # 64 MB memory-mapped reads on disk indexes
+            except sqlite3.Error:
+                pass
+        db.execute("PRAGMA cache_size=-32000")
         db.execute("PRAGMA temp_store=MEMORY")
         db.executescript(
             """
@@ -436,6 +441,10 @@ class LibraryIndex:
                 PRIMARY KEY (key, file)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS tags_file ON tags(file);
             CREATE INDEX IF NOT EXISTS files_path_art ON files(path, art_hash) WHERE art_hash IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS files_fmt_bits ON files(fmt, bits, nkey, path);
+            CREATE INDEX IF NOT EXISTS files_missing_lyrics ON files(nkey, path) WHERE has_lyrics = 0;
+            CREATE INDEX IF NOT EXISTS files_missing_rg ON files(nkey, path) WHERE has_rg = 0;
+            CREATE INDEX IF NOT EXISTS files_missing_art ON files(nkey, path) WHERE art_hash IS NULL;
             """
         )
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -728,16 +737,16 @@ class LibraryIndex:
         about a tenth of a second: no file is opened."""
         with self._lock:
             rows = self.db.execute("SELECT path, track FROM files ORDER BY path").fetchall()
-        fill, seen = self.folder_covers.fill, {}
-        return [(p, fill(p, _unpack(t), seen)) for p, t in rows]
+        _, fill = self.folder_covers.batch()
+        return [(p, fill(p, _unpack(t))) for p, t in rows]
 
     def catalog_rows(self) -> list[tuple[str, int, int, dict]]:
         """Every indexed track as (path, size, mtime in ns, details): what music apps browse."""
         with self._lock:
             rows = self.db.execute("SELECT path, size, mtime, track FROM files ORDER BY path").fetchall()
         shared: dict[str, str] = {}  # one copy of each tag name and each repeated value, for the whole catalogue
-        fill, seen = self.folder_covers.fill, {}
-        return [(p, s or 0, m or 0, fill(p, _share_strings(_unpack(t), shared), seen)) for p, s, m, t in rows]
+        _, fill = self.folder_covers.batch()
+        return [(p, s or 0, m or 0, fill(p, _share_strings(_unpack(t), shared))) for p, s, m, t in rows]
 
     def fingerprint(self) -> tuple:
         """Changes whenever a file is added, removed or re-read (cheap: no track details)."""
@@ -750,14 +759,14 @@ class LibraryIndex:
     def stored(self, rels: list[str]) -> dict[str, tuple[int, int, dict]]:
         """What the index has for these files: path -> (mtime_ns, size, details)."""
         out: dict[str, tuple[int, int, dict]] = {}
-        fill, seen = self.folder_covers.fill, {}
+        _, fill = self.folder_covers.batch()
         for i in range(0, len(rels), 900):  # SQLite's limit on query parameters
             chunk = rels[i:i + 900]
             q = "SELECT path, mtime, size, track FROM files WHERE path IN (" + ",".join("?" * len(chunk)) + ")"
             with self._lock:
                 rows = self.db.execute(q, chunk).fetchall()
             for path, mtime, size, blob in rows:
-                out[path] = (mtime, size, fill(path, _unpack(blob), seen))
+                out[path] = (mtime, size, fill(path, _unpack(blob)))
         return out
 
     def iter_paths(self, chunk: int = 5000):
@@ -914,6 +923,10 @@ class LibraryIndex:
                         parts.append("(fmt = 'alac' OR codec LIKE 'alac%')")
                     elif v == "aac":
                         parts.append("(fmt = 'aac' OR codec LIKE 'aac%' OR codec LIKE 'mp4a%')")
+                    elif v in ("flac", "mp3", "mp2", "m4a", "m4b", "ogg", "oga", "opus", "wav",
+                               "aiff", "aif", "wma", "wv", "dsf", "dff", "tta", "ape", "mpc", "oggflac"):
+                        parts.append("fmt = ?")
+                        args.append(v)
                     else:
                         parts.append("(fmt = ? OR codec = ?)")
                         args += [v, v]
@@ -989,8 +1002,9 @@ class LibraryIndex:
         sql.append("ORDER BY nkey")  # library order ("Disc 2" before "Disc 10"), sorted by SQLite
         with self._lock:
             paths = [p for (p,) in self.db.execute(" ".join(sql), args)]
+        for_track, fill = self.folder_covers.batch()
         if check_missing_art:
-            paths = [p for p in paths if self.folder_covers.for_track(p) is None]
+            paths = [p for p in paths if for_track(p) is None]
         if order is not None:
             paths = order(paths)
         shown = paths[:limit]
@@ -1000,6 +1014,5 @@ class LibraryIndex:
                 chunk = shown[i:i + 500]
                 q = "SELECT path, track FROM files WHERE path IN (" + ",".join("?" * len(chunk)) + ")"
                 raw_rows.extend(self.db.execute(q, chunk).fetchall())
-        fill, seen = self.folder_covers.fill, {}
-        tracks = {p: fill(p, _unpack(t), seen) for p, t in raw_rows}
+        tracks = {p: fill(p, _unpack(t)) for p, t in raw_rows}
         return [tracks[p] for p in shown if p in tracks], len(paths)
