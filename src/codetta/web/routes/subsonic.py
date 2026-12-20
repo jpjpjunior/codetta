@@ -29,7 +29,6 @@ from codetta.core.people import current_person
 from codetta.core.covers import CoverCache
 from codetta.core.index import sfold
 from codetta.core.library import LibraryPathError, is_special, read_lrc
-from codetta.core.loudness import find_ffmpeg
 from codetta.core.subsonic import (
     CONTENT_TYPES,
     EXTENSIONS,
@@ -51,7 +50,6 @@ from codetta.core.subsonic import (
     to_json,
     to_xml,
 )
-from codetta.core.transcode import Transcoder
 from codetta.web.common import VERSION, SubsonicSettingsIn
 
 IGNORED_ARTICLES = "The El La Los Las Le Les"
@@ -75,7 +73,7 @@ def register(app, shared) -> None:
     store = SubsonicStore(settings.config_dir / "subsonic.json")
     limiter = LoginRateLimiter()
     covers = CoverCache(settings.config_dir / "cover-cache")
-    transcoder = Transcoder(find_ffmpeg(settings.ffmpeg))
+    transcoder = shared.transcoder
     last_seen: dict[str, float] = {}
     asked: set[tuple[str, str]] = set()  # (app, method) already noted in the log
 

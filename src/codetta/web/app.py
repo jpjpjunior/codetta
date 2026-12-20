@@ -102,6 +102,7 @@ from codetta.core.presets import (
     PresetStore,
 )
 from codetta.core.providers import LRCLib, http_get, http_get_json, http_post_json, http_send_json
+from codetta.core.transcode import Transcoder
 from codetta.core.lidarr import Lidarr, LidarrStore
 from codetta.core.lidarr import http_request as lidarr_http_request
 from codetta.core.discogs import DiscogsToken
@@ -269,7 +270,9 @@ def create_app(settings: Settings | None = None, fetch_release: Fetcher = fetch_
 
     fpcalc_path = find_fpcalc(settings.fpcalc) or ("fpcalc" if run_fpcalc else None)
     fingerprinter = Fingerprinter(fpcalc_path, **({"run": run_fpcalc} if run_fpcalc else {}))
-    meter = Meter(find_ffmpeg(settings.ffmpeg), run=run_ffmpeg)
+    ffmpeg_path = find_ffmpeg(settings.ffmpeg)
+    meter = Meter(ffmpeg_path, run=run_ffmpeg)
+    transcoder = Transcoder(ffmpeg_path)
     acoustid_account = AcoustIDAccount(
         settings.config_dir / "acoustid.json",
         acoustid_api or (lambda url, form: http_post_json(url, user_agent, form, service="AcoustID")),
@@ -932,7 +935,7 @@ def create_app(settings: Settings | None = None, fetch_release: Fetcher = fetch_
         engine=engine, fetch_catalog=fetch_catalog, fingerprinter=fingerprinter, folder_out=folder_out, meter=meter,
         added_dates=added_dates, lib_index=lib_index, library=library, lidarr=lidarr, lrclib=lrclib, media_server=media_server, push=push, mb=mb, mb_mirror=mb_mirror, notices=notices,
         require_library=require_library, result_out=result_out, settings=settings, soulseek=soulseek,
-        soulseek_store=soulseek_store, store=store, to_out=to_out, tracks_out=tracks_out, updates=updates,
+        soulseek_store=soulseek_store, store=store, to_out=to_out, tracks_out=tracks_out, transcoder=transcoder, updates=updates,
         wiki_fetch=fetch_wiki or (lambda url: http_get_json(url, user_agent, max_bytes=MAX_MB_BYTES, service="Wikipedia")),
     )
     for area in ROUTES:
