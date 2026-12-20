@@ -3627,6 +3627,10 @@
   "Repeat: this song.": "Repetir: esta canción.",
   "Repeating this song.": "Repitiendo esta canción.",
   "The queue starts over after this song.": "La cola vuelve a empezar después de esta canción.",
-  "Volume leveling (ReplayGain)": "Nivelación de volumen (ReplayGain)"
+  "Volume leveling (ReplayGain)": "Nivelación de volumen (ReplayGain)",
+  "Volume leveling off.": "Nivelación de volumen desactivada.",
+  "Volume leveling: {mode}.": "Nivelación de volumen: {mode}.",
+  "Volume leveling: {mode} ({db} dB).": "Nivelación de volumen: {mode} ({db} dB).",
+  "Volume leveling: {mode} (no ReplayGain tag on this song).": "Nivelación de volumen: {mode} (esta canción no tiene etiqueta ReplayGain)."
  }
 }

@@ -55,6 +55,8 @@ const player = {
   autoplayGen: 0, // bumped when Autoplay is switched off: an answer for an older generation is dropped
   reported: null, // the path whose play was already counted (once per start)
   because: "", source: "", // what the latest Autoplay songs are like, and who picked them
+  volume: (() => { try { return Math.min(100, Math.max(0, Number(localStorage.getItem("codetta-volume") ?? 100))) / 100; } catch { return 1; } })(),
+  fade: 1, // sleep timer fade multiplier (0..1)
 };
 const shuffled = (list) => { const a = [...list]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
@@ -250,13 +252,19 @@ if (typeof window !== "undefined") {
   window.addEventListener("storage", (ev) => {
     if (ev.key === RG_KEY || ev.key === null) {
       rg.mode = null;
-      if (player.audio && player.track) applyReplayGain(player.audio, player.track);
+      syncVolumes();
     }
   });
 }
 
 function rgTag(tags, key) {
-  const v = tags?.[key];
+  if (!tags) return undefined;
+  let v = tags[key];
+  if (v === undefined) {
+    for (const k of Object.keys(tags)) {
+      if (k.toLowerCase() === key) { v = tags[k]; break; }
+    }
+  }
   return Array.isArray(v) ? v[0] : v;
 }
 
@@ -282,9 +290,8 @@ function parsePeak(raw) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-/** Linear gain multiplier for a track's tags under ``mode`` ("off", "track", or "album"). */
-export function replayGainFactor(tags, mode = replayGainMode()) {
-  if (mode === "off" || !tags) return 1;
+function replayGainInfo(tags, mode = replayGainMode()) {
+  if (mode === "off" || !tags) return null;
   const order = mode === "album" ? ["album", "track"] : ["track", "album"];
   let db = null;
   let peak = null;
@@ -298,39 +305,74 @@ export function replayGainFactor(tags, mode = replayGainMode()) {
     db = parseR128Db(rgTag(tags, `r128_${kind}_gain`));
     if (db !== null) break;
   }
-  if (db === null) return 1;
+  if (db === null) return null;
   const clamped = Math.max(-24, Math.min(12, db));
   let factor = Math.pow(10, clamped / 20);
   if (peak && factor * peak > 1) factor = 1 / peak; // anti-clipping
-  return Number.isFinite(factor) && factor > 0 ? factor : 1;
+  if (!Number.isFinite(factor) || factor <= 0) return null;
+  return { db: 20 * Math.log10(factor), factor };
 }
 
-/** Apply ReplayGain to an <audio> element. Does not create an AudioContext while mode is "off". */
+/** Linear gain multiplier for a track's tags under ``mode`` ("off", "track", or "album"). */
+export function replayGainFactor(tags, mode = replayGainMode()) {
+  return replayGainInfo(tags, mode)?.factor ?? 1;
+}
+
+const outputVolume = () => Math.max(0, Math.min(1, player.volume * player.fade));
+
+function setNodeGain(gain, value) {
+  if (!rg.ctx) return;
+  try { gain.gain.cancelScheduledValues(0); } catch { /* ignore */ }
+  gain.gain.value = value;
+  try { gain.gain.setValueAtTime(value, rg.ctx.currentTime); } catch { /* ignore */ }
+}
+
+/** Apply ReplayGain (and volume/sleep fade) to an <audio> element. Does not create an AudioContext while mode is "off". */
 function applyReplayGain(a, track) {
   if (!a) return;
   const mode = replayGainMode();
+  const vol = outputVolume();
   if (mode === "off") {
-    const node = rg.nodes.get(a);
-    if (node && rg.ctx) node.gain.setValueAtTime(1, rg.ctx.currentTime);
+    const entry = rg.nodes.get(a);
+    if (entry && rg.ctx) {
+      a.volume = 1;
+      setNodeGain(entry.gain, vol);
+      if (rg.ctx.state === "suspended") rg.ctx.resume().catch(() => {});
+    } else {
+      a.volume = vol;
+    }
     return;
   }
-  if (rg.broken) return;
+  if (rg.broken) { a.volume = vol; return; }
   try {
     const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) { rg.broken = true; return; }
+    if (!Ctx) { rg.broken = true; a.volume = vol; return; }
     if (!rg.ctx) rg.ctx = new Ctx();
-    let gain = rg.nodes.get(a);
-    if (!gain) {
+    let entry = rg.nodes.get(a);
+    if (!entry) {
       const src = rg.ctx.createMediaElementSource(a);
-      gain = rg.ctx.createGain();
+      const gain = rg.ctx.createGain();
       src.connect(gain);
       gain.connect(rg.ctx.destination);
-      rg.nodes.set(a, gain);
+      entry = { src, gain };
+      rg.nodes.set(a, entry);
     }
-    gain.gain.setValueAtTime(replayGainFactor(track?.tags, mode), rg.ctx.currentTime);
+    a.volume = 1; // keep HTMLMediaElement at unity once routed through GainNode (Firefox/Safari ignore a.volume; Chrome would double-apply it)
+    setNodeGain(entry.gain, vol * replayGainFactor(track?.tags, mode));
     if (rg.ctx.state === "suspended") rg.ctx.resume().catch(() => {});
   } catch {
     rg.broken = true;
+    a.volume = vol;
+  }
+}
+
+function syncVolumes() {
+  if (player.audio) applyReplayGain(player.audio, player.track);
+  if (player.spare) {
+    const nextTrack = player.spare.dataset.path ? nextUp() : null;
+    const t = nextTrack && nextTrack.path === player.spare.dataset.path ? nextTrack : null;
+    if (t || rg.nodes.has(player.spare)) applyReplayGain(player.spare, t);
+    else player.spare.volume = outputVolume();
   }
 }
 
@@ -339,11 +381,19 @@ export function setReplayGainMode(mode) {
   if (next === replayGainMode()) return;
   rg.mode = next;
   try { localStorage.setItem(RG_KEY, next); } catch { /* private mode */ }
-  if (player.audio) applyReplayGain(player.audio, player.track);
-  if (player.spare && player.spare.dataset.path) {
-    const nextTrack = nextUp();
-    if (nextTrack && nextTrack.path === player.spare.dataset.path) applyReplayGain(player.spare, nextTrack);
-    else if (next === "off") applyReplayGain(player.spare, null);
+  syncVolumes();
+  if (next === "off") {
+    toast("Volume leveling off.");
+  } else if (player.track) {
+    const info = replayGainInfo(player.track.tags, next);
+    if (info) {
+      const db = `${info.db >= 0 ? "+" : ""}${info.db.toFixed(1)}`;
+      toast(tr("Volume leveling: {mode} ({db} dB).", { mode: tr(REPLAYGAIN_MODES[next]), db }));
+    } else {
+      toast(tr("Volume leveling: {mode} (no ReplayGain tag on this song).", { mode: tr(REPLAYGAIN_MODES[next]) }));
+    }
+  } else {
+    toast(tr("Volume leveling: {mode}.", { mode: tr(REPLAYGAIN_MODES[next]) }));
   }
 }
 
@@ -576,7 +626,6 @@ function handOver(next) {
   const left = (songEnd(a) - a.currentTime) / (a.playbackRate || 1);
   if (left > 1.5) { gap.armed = null; return; }
   if (left > LEAD + 0.012) { gap.timer = setTimeout(() => handOver(next), (left - LEAD) * 1000); return; } // woke early: wait out the rest
-  s.volume = a.volume;
   applyReplayGain(s, next);
   gap.handing = s;
   s.play().then(() => {
@@ -614,7 +663,7 @@ function takeOver(t, from) {
 // up again in the morning. (An iPhone doesn't let a page change the volume: there it just pauses.)
 
 const SLEEP_FADE = 10; // seconds the music takes to fade out
-const sleep = { until: 0, endOfSong: false, timer: 0, base: null };
+const sleep = { until: 0, endOfSong: false, timer: 0 };
 const sleepOn = () => sleep.endOfSong || sleep.until > 0;
 
 function sleepLeft() {
@@ -638,9 +687,9 @@ export function setSleepTimer(minutes) {
 }
 
 function restoreVolume() {
-  if (sleep.base == null) return;
-  for (const a of [player.audio, player.spare]) if (a) a.volume = sleep.base;
-  sleep.base = null;
+  if (player.fade === 1) return;
+  player.fade = 1;
+  syncVolumes();
 }
 
 function sleepTick() {
@@ -656,8 +705,8 @@ function sleepTick() {
     return;
   }
   if (left <= SLEEP_FADE && a && !a.paused) {
-    if (sleep.base == null) sleep.base = a.volume;
-    a.volume = Math.max(0, sleep.base * (left / SLEEP_FADE));
+    player.fade = Math.max(0, left / SLEEP_FADE);
+    syncVolumes();
   }
   showSleep();
 }
@@ -1189,15 +1238,14 @@ function npBuild() {
     onclick: () => document.dispatchEvent(new CustomEvent("codetta:toggle-panel")) }, icon("queue"));
   e.sleep = sleepButton("np-more np-toggle np-sleep");
   e.vol = h("input", { class: "np-more np-vol", type: "range", min: "0", max: "100", step: "1", "aria-label": "Volume" });
-  let volume = 100;
-  try { volume = Math.min(100, Math.max(0, Number(localStorage.getItem("codetta-volume") ?? 100))); } catch { /* private mode */ }
+  const volume = Math.round(player.volume * 100);
   e.vol.value = String(volume);
   e.vol.style.setProperty("--pos", `${volume}%`);
-  playerAudio().volume = volume / 100;
+  playerAudio();
+  syncVolumes();
   e.vol.addEventListener("input", () => {
-    player.audio.volume = e.vol.value / 100;
-    player.spare.volume = e.vol.value / 100;
-    if (sleep.base != null) sleep.base = e.vol.value / 100; // moved during the sleep timer's fade: the morning's volume
+    player.volume = Math.min(100, Math.max(0, Number(e.vol.value))) / 100;
+    syncVolumes();
     e.vol.style.setProperty("--pos", `${e.vol.value}%`);
     try { localStorage.setItem("codetta-volume", e.vol.value); } catch { /* private mode */ }
   });
