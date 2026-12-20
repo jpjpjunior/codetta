@@ -3614,6 +3614,16 @@
   "Show popular songs": "Mostrar canciones populares",
   "A star beside an album's most popular songs in Home, from ListenBrainz's public listening counts (or Deezer's chart for songs without MusicBrainz IDs, when Deezer is on too). No account needed.": "Una estrella junto a las canciones más populares de un álbum en Inicio, a partir de las escuchas públicas de ListenBrainz (o la lista de Deezer para canciones sin ID de MusicBrainz, si Deezer también está activado). No hace falta cuenta.",
   "The MusicBrainz recording IDs of the songs on an album you open in Home, once a month at most (to Deezer: the album and artist names instead).": "Los ID de grabación de MusicBrainz de las canciones de un álbum que abres en Inicio, como mucho una vez al mes (a Deezer: los nombres del álbum y del artista).",
-  "Fill in this folder's tags from a Tag Preset, or make and edit presets": "Rellenar las etiquetas de esta carpeta con una plantilla, o crear y editar plantillas"
+  "Fill in this folder's tags from a Tag Preset, or make and edit presets": "Rellenar las etiquetas de esta carpeta con una plantilla, o crear y editar plantillas",
+  "(Empty file)": "(Archivo vacío)",
+  "Booklet & scans": "Libreto y escaneos",
+  "Booklet and scans": "Libreto y escaneos",
+  "Click to zoom": "Haz clic para ampliar",
+  "Couldn’t copy text.": "No se pudo copiar el texto.",
+  "Couldn't copy text.": "No se pudo copiar el texto.",
+  "Open PDF": "Abrir PDF",
+  "This file couldn't be loaded.": "No se pudo cargar este archivo.",
+  "This scan couldn't be loaded.": "No se pudo cargar este escaneo.",
+  "View booklets, artwork scans and liner notes": "Ver libretos, escaneos de carátulas y notas del álbum"
  }
 }

@@ -5,6 +5,7 @@
 
 import { $, ask, dragScroll, drawInBatches, fitCover, h, icon, lookingFor, ownShape, setKids } from "./dom.js";
 import { openCoverView } from "./coverview.js";
+import { openBooklet } from "./booklet.js";
 import { animate, animateLater } from "./motion.js";
 import { api } from "./api.js";
 import { TILE, els, first, fmtDuration, plural, state, toast } from "./state.js";
@@ -177,6 +178,40 @@ function albumPageCover(a) {
   return btn;
 }
 
+const albumExtrasCache = new Map(); // folder -> items[]
+
+/** Only show the Booklet & scans button when there's more than a lone front cover. */
+function hasBookletExtras(items) {
+  if (!items?.length) return false;
+  if (items.length > 1) return true;
+  const only = items[0];
+  return only.kind !== "image" || !/^(cover|folder|front)\./i.test(only.name);
+}
+
+function albumBookletButton(a) {
+  if (a.folder == null) return null;
+  const btn = h("button", { class: "btn", type: "button", hidden: true, title: "View booklets, artwork scans and liner notes" },
+    icon("book"), "Booklet & scans");
+  const show = (items) => {
+    if (!hasBookletExtras(items)) return;
+    btn.hidden = false;
+    btn.onclick = () => openBooklet(a.name, items);
+  };
+  if (albumExtrasCache.has(a.folder)) {
+    show(albumExtrasCache.get(a.folder));
+  } else {
+    api("GET", `/api/album/extras?folder=${encodeURIComponent(a.folder)}`)
+      .then((d) => {
+        const items = d.items || [];
+        albumExtrasCache.set(a.folder, items);
+        if (albumExtrasCache.size > 200) albumExtrasCache.delete(albumExtrasCache.keys().next().value);
+        show(items);
+      })
+      .catch(() => {});
+  }
+  return btn;
+}
+
 function albumHead(f) {
   const a = f.yours.album;
   const mins = Math.round((a.duration || 0) / 60);
@@ -197,6 +232,7 @@ function albumHead(f) {
       h("div", { class: "yours-album-actions" },
         h("button", { class: "btn primary", type: "button", disabled: !f.tracks.length, onclick: () => playAll(f.tracks) }, icon("play"), "Play"),
         h("button", { class: "btn", type: "button", disabled: f.tracks.length < 2, onclick: () => playAll(f.tracks, true) }, icon("shuffle"), "Shuffle"),
+        albumBookletButton(a),
         a.folder != null ? h("a", { class: "btn show-in-lib", href: hashFor(a.folder), title: "Open the album's folder, to edit its tags" }, icon("folder"), "Show in Library") : null),
       a.folder != null ? albumBio(a.folder) : null));
 }

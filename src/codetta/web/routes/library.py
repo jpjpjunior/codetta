@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
 import re
 import time
 
 from fastapi import HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
+from codetta.core.artwork import sniff_image_type
+from codetta.core.health import IMAGE_EXT
+from codetta.core.inbox import DISC_FOLDER
 from codetta.core.leanstream import lean
 from codetta.core.library import is_special, read_lrc
 from codetta.core.engine import MetadataError
@@ -189,3 +194,130 @@ def register(app, shared) -> None:
         except ProviderError as exc:
             raise HTTPException(502, str(exc)) from exc
         return {"found": result is not None, "result": result.to_dict() if result else None}
+
+    # --- Album booklets, scans & liner notes (Roon-style) -----------------------------------
+
+    EXTRA_TEXT_EXT = {".txt", ".log", ".nfo", ".md"}
+    EXTRA_SUBDIRS = {"scans", "artwork", "art", "booklet", "booklets", "covers", "images", "liner notes", "scans & art"}
+    EXTRA_IMAGE_MAX = 20 * 1024 * 1024
+    EXTRA_PDF_MAX = 50 * 1024 * 1024
+    EXTRA_TEXT_MAX = 1 * 1024 * 1024
+
+    def _extra_rank(kind: str, stem: str) -> tuple[int, int, str]:
+        s = stem.casefold()
+        if kind == "pdf":
+            return (0, 0 if ("booklet" in s or "liner" in s) else 1, s)
+        if kind == "image":
+            for i, word in enumerate(("cover", "folder", "front", "back", "inlay", "disc", "cd", "booklet", "page")):
+                if word in s:
+                    return (1, i, s)
+            return (1, 99, s)
+        return (2, 0 if any(w in s for w in ("liner", "info", "readme", "notes")) else 1, s)
+
+    @app.get("/api/album/extras")
+    def album_extras(folder: str = Query(..., max_length=MAX_PATH_CHARS, description="Album folder, relative to the music folder")) -> dict:
+        """Booklets (PDF), artwork scans (front, back, disc, pages) and liner notes/logs inside an album folder."""
+        require_library()
+        try:
+            root = library.resolve(folder)
+        except (LibraryPathError, ValueError) as exc:
+            raise HTTPException(404, "Not an album folder") from exc
+        if not root.is_dir():
+            raise HTTPException(404, "Not an album folder")
+
+        dirs: list[tuple[Path, str]] = [(root, "")]
+        try:
+            with os.scandir(root) as entries:
+                for e in entries:
+                    if e.name.startswith(".") or not e.is_dir():
+                        continue
+                    low = e.name.casefold()
+                    if low in EXTRA_SUBDIRS or DISC_FOLDER.match(e.name):
+                        dirs.append((Path(e.path), e.name))
+        except OSError:
+            pass
+
+        items: list[tuple[tuple[int, int, str], dict]] = []
+        seen_paths: set[str] = set()
+        for d, prefix in dirs:
+            try:
+                with os.scandir(d) as entries:
+                    for e in entries:
+                        if e.name.startswith(".") or not e.is_file():
+                            continue
+                        ext = Path(e.name).suffix.lower()
+                        if ext == ".pdf":
+                            kind, limit = "pdf", EXTRA_PDF_MAX
+                        elif ext in IMAGE_EXT:
+                            kind, limit = "image", EXTRA_IMAGE_MAX
+                        elif ext in EXTRA_TEXT_EXT:
+                            kind, limit = "text", EXTRA_TEXT_MAX
+                        else:
+                            continue
+                        try:
+                            size = e.stat().st_size
+                        except OSError:
+                            continue
+                        if size <= 0 or size > limit:
+                            continue
+                        rel = library.relative(Path(e.path))
+                        if rel in seen_paths:
+                            continue
+                        seen_paths.add(rel)
+                        label = f"{prefix}/{e.name}" if prefix else e.name
+                        items.append((_extra_rank(kind, Path(e.name).stem),
+                                      {"name": e.name, "label": label, "path": rel, "kind": kind, "size": size}))
+            except OSError:
+                continue
+
+        items.sort(key=lambda pair: (pair[0], pair[1]["label"].casefold()))
+        out = [item for _, item in items[:60]]
+        return {"items": out}
+
+    @app.get("/api/album/extra")
+    def album_extra(path: str = Query(..., max_length=MAX_PATH_CHARS, description="Extra file inside an album folder")):
+        """Serve a validated album extra (image scan, PDF booklet, or plain-text liner notes/log)."""
+        require_library()
+        try:
+            file = library.resolve(path)
+        except (LibraryPathError, ValueError) as exc:
+            raise HTTPException(404, "File not found") from exc
+        name = Path(path).name
+        ext = Path(path).suffix.lower()
+        if name.startswith(".") or not file.is_file():
+            raise HTTPException(404, "File not found")
+        try:
+            size = file.stat().st_size
+        except OSError as exc:
+            raise HTTPException(404, "File not found") from exc
+
+        if ext in IMAGE_EXT:
+            if size > EXTRA_IMAGE_MAX:
+                raise HTTPException(413, "That picture is too large (max 20 MB)")
+            data = file.read_bytes()
+            mime = sniff_image_type(data)
+            if not mime:
+                raise HTTPException(415, "That file isn't a picture Codetta can open")
+            return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
+
+        if ext == ".pdf":
+            if size > EXTRA_PDF_MAX:
+                raise HTTPException(413, "That PDF is too large (max 50 MB)")
+            with file.open("rb") as fh:
+                head = fh.read(5)
+            if head != b"%PDF-":
+                raise HTTPException(415, "That file isn't a PDF Codetta can open")
+            return FileResponse(file, media_type="application/pdf", filename=name, content_disposition_type="inline",
+                                headers={"Cache-Control": "private, max-age=3600"})
+
+        if ext in EXTRA_TEXT_EXT:
+            if size > EXTRA_TEXT_MAX:
+                raise HTTPException(413, "That text file is too large (max 1 MB)")
+            raw = file.read_bytes()
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                text = raw.decode("cp1252", errors="replace")
+            return Response(text, media_type="text/plain; charset=utf-8", headers={"Cache-Control": "private, max-age=3600"})
+
+        raise HTTPException(404, "File not found")
