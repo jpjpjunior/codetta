@@ -373,11 +373,15 @@ function librarySuggestions() {
   const d = roll.ideas || {};
   const pick = (a) => (a && a.length ? a[0] : "");
   const tag = pick(d.genre) ? ["genre", pick(d.genre).toLowerCase()] : pick(d.mood) ? ["mood", pick(d.mood).toLowerCase()] : ["year", ""];
+  const libs = state.status?.libraries || [];
   return [
     { label: "Search artist", icon: "user", insert: "artist: ", example: pick(d.artist) && `artist: ${pick(d.artist)}` },
     { label: "Search album", icon: "disc", insert: "album: ", example: pick(d.album) && `album: ${pick(d.album)}` },
     { label: "Search tag", icon: "tag", insert: `${tag[0]}: `, example: tag[1] && `${tag[0]}: ${tag[1]}` },
-  ];
+    libs.length ? { label: "Filter by library", icon: "folder", insert: "library: ", example: `library: ${libs[0].name}` } : null,
+    { label: "Filter by format or bit depth", icon: "spark", insert: "format: ", example: "format: flac bits>=24" },
+    { label: "Find missing metadata", icon: "search", insert: "missing: ", example: "missing:lyrics, replaygain, art" },
+  ].filter(Boolean);
 }
 
 // Not behind an open window either: the page behind one is blurred, and redrawing that blur for every

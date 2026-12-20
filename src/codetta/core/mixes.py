@@ -153,6 +153,8 @@ class Recipe:
     genres: list[str] = field(default_factory=list)  # as chosen; matched by genre_key
     artists: list[str] = field(default_factory=list)  # artist IDs
     artist_names: list[str] = field(default_factory=list)
+    libraries: list[str] = field(default_factory=list)  # mounted library names to include (empty = all)
+    exclude_libraries: list[str] = field(default_factory=list)  # mounted library names to exclude
     bpm: tuple[int, int] | None = None
     favour: str = "standard"
     fresh: str = "week"
@@ -167,12 +169,16 @@ class Recipe:
     def read(cls, d: dict) -> Recipe:
         years = d.get("years")
         bpm = d.get("bpm")
+        libs = list(dict.fromkeys(str(x).strip()[:200] for x in d.get("libraries") or [] if str(x).strip()))[:50]
+        exc = list(dict.fromkeys(str(x).strip()[:200] for x in d.get("exclude_libraries") or [] if str(x).strip()))[:50]
         return cls(slot=int(d.get("slot") or 1), name=str(d.get("name") or "")[:60],
                    decades=sorted({int(x) for x in d.get("decades") or [] if 1000 <= int(x) <= 2900})[:30],
                    years=(int(years[0] or 0), int(years[1] or 0)) if years and any(years) else None,
                    genres=[str(g)[:200] for g in d.get("genres") or []][:50],
                    artists=[str(a)[:80] for a in d.get("artists") or []][:50],
                    artist_names=[str(a)[:300] for a in d.get("artist_names") or []][:50],
+                   libraries=libs,
+                   exclude_libraries=exc,
                    bpm=(int(bpm[0] or 0), int(bpm[1] or 999)) if bpm else None,
                    favour=d.get("favour") if d.get("favour") in FAVOUR else "standard",
                    fresh=d.get("fresh") if d.get("fresh") in FRESH else "week",
@@ -182,6 +188,7 @@ class Recipe:
         ln = {"minutes": self.length.minutes} if self.length.minutes else {"songs": "all" if self.length.songs >= MAX_SONGS else self.length.songs}
         return {"slot": self.slot, "name": self.name, "decades": self.decades, "years": list(self.years) if self.years else None,
                 "genres": self.genres, "artists": self.artists, "artist_names": self.artist_names,
+                "libraries": self.libraries, "exclude_libraries": self.exclude_libraries,
                 "bpm": list(self.bpm) if self.bpm else None, "favour": self.favour, "fresh": self.fresh, "length": ln, "on": self.on}
 
 
@@ -513,13 +520,25 @@ def _time_of_day(history, most_played, album_of, by_path, tz, rng, now, size=40)
 
 # ---- Custom mixes ----------------------------------------------------------------------------------
 
+def _song_library(path: str) -> str:
+    return path.split("/", 1)[0] if "/" in path else ""
+
+
 def matches(recipe: Recipe, songs: list[SongInfo]) -> list[SongInfo]:
     """The songs a custom mix can pick from: every choice made must match (any of its values)."""
     genres = {k for g in recipe.genres if (k := genre_key(g))}
     artists = set(recipe.artists)
     decades = set(recipe.decades)
+    inc_libs = {x.casefold() for x in recipe.libraries if x.strip()}
+    exc_libs = {x.casefold() for x in recipe.exclude_libraries if x.strip()}
     out = []
     for s in songs:
+        if inc_libs or exc_libs:
+            lib = _song_library(s.path).casefold()
+            if inc_libs and lib not in inc_libs:
+                continue
+            if exc_libs and lib in exc_libs:
+                continue
         if recipe.years:
             lo, hi = recipe.years
             if not s.year or (lo and s.year < lo) or (hi and s.year > hi):
@@ -582,6 +601,11 @@ def custom_mix(recipe: Recipe, songs: list[SongInfo], marks: dict[str, Mark], no
 def describe_recipe(recipe: Recipe) -> str:
     """What a custom mix is made of, in a line ("1990s, 2000s · Hip-Hop, R&B · Your favourites only")."""
     parts = []
+    if recipe.libraries:
+        parts.append(", ".join(recipe.libraries[:3]) + (f" +{len(recipe.libraries) - 3}" if len(recipe.libraries) > 3 else ""))
+    if recipe.exclude_libraries:
+        parts.append("Without " + ", ".join(recipe.exclude_libraries[:2])
+                     + (f" +{len(recipe.exclude_libraries) - 2}" if len(recipe.exclude_libraries) > 2 else ""))
     if recipe.years:
         lo, hi = recipe.years
         parts.append(f"{lo or '…'}–{hi or '…'}")

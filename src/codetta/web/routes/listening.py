@@ -1011,8 +1011,11 @@ def register(app, shared) -> None:
                     spelled.setdefault(k, Counter())[g] += 1
         genres = sorted(({"name": c.most_common(1)[0][0], "count": sum(c.values())} for c in spelled.values()),
                         key=lambda g: (-g["count"], sfold(g["name"])))
+        own = shared.library.own_folders()
+        lib_counts = Counter(s.path.split("/", 1)[0] for s in songs if "/" in s.path) if own else Counter()
+        libraries = [{"name": f["name"], "writable": bool(f["writable"]), "count": lib_counts[f["name"]]} for f in own]
         return {"total": len(songs), "decades": [[d, n] for d, n in sorted(decades.items())], "genres": genres[:500],
-                "bpm": sum(1 for s in songs if s.bpm), "slots": mixes_mod.CUSTOM_SLOTS}
+                "libraries": libraries, "bpm": sum(1 for s in songs if s.bpm), "slots": mixes_mod.CUSTOM_SLOTS}
 
     @app.post("/api/mixes/preview")
     def preview_custom_mix(body: CustomMixIn) -> dict:

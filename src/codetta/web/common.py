@@ -995,6 +995,8 @@ class CustomMixIn(BaseModel):
     genres: list[Annotated[str, Field(max_length=200)]] = Field([], max_length=50)
     artists: list[Annotated[str, Field(max_length=80)]] = Field([], max_length=50)
     artist_names: list[Annotated[str, Field(max_length=300)]] = Field([], max_length=50)
+    libraries: list[Annotated[str, Field(max_length=200)]] = Field([], max_length=50)
+    exclude_libraries: list[Annotated[str, Field(max_length=200)]] = Field([], max_length=50)
     bpm: list[Annotated[int, Field(ge=0, le=999)]] | None = Field(None, min_length=2, max_length=2)
     favour: Literal["standard", "only", "none"] = "standard"
     fresh: Literal["day", "week", "month"] = "week"
