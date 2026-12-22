@@ -2,8 +2,21 @@
 
 All notable changes to Codetta. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.23.3 (2026-12-22)
 
+Your own artist pictures, found wherever you keep them.
+
+- **Your own artist pictures are found in more places** ([#51](https://github.com/gavndev/codetta/discussions/51)). An `artist.jpg` only counted in a top-level folder with the artist's exact name; otherwise, with Deezer off, music apps like Symfonium showed an album cover instead. Codetta now also looks in the folder that holds the artist's albums, however deep it is and whatever it's called (`FLAC/Radiohead`, `R/Radiohead`, `Beatles, The`), and inside their album folders. No connection needed.
+
+## 0.23.2 (2026-12-22)
+
+Make and edit smart playlists right in Codetta, tagger scripts that change the tags too, big smart playlists kept whole, and a few fixes.
+
+- **Make and edit smart playlists in Codetta** ([#47](https://github.com/gavndev/codetta/issues/47)). No more writing an .nsp file elsewhere first: Import → New smart playlist (or New in Settings → Listening → Smart playlists) opens an editor with a name and the rules, starting from an example, and it says how many songs they pick as you type, or what's wrong. Edit is on a smart playlist's page and in Settings, to change its rules or rename it. A smart playlist that's an .nsp file in your music folder gets Edit a copy, so a file Navidrome also reads is never rewritten.
+- **Fix: tagger scripts named the folder but didn't change the tags** ([#48](https://github.com/gavndev/codetta/issues/48)). A script that, say, keeps only the first album artist put the song in a "1nonly" folder while the file still said "1nonly & SXMPRA", which is what Plex and other players read. Now, as in Picard, what your tagger scripts change is written to the songs: when they're matched (Match, the Inbox, Auto-match, shown in the review as the tagger scripts') and when they're organized (the preview says how many songs it retags). It's all one change in Activity, undone together.
+- **Fix: big smart playlists stopped at 5,000 songs** ([#46](https://github.com/gavndev/codetta/issues/46)). A smart playlist without a limit of its own now keeps every song, as in Navidrome, and music apps get them all. Its page in Home shows the first 10,000 and says how many there are.
+- **Fix: tapping outside a choice did one of the choices.** Closing "Import music" by tapping beside it opened the file picker (as if you'd picked Import and match), and the same happened with "Choose a folder or files" and the folder info sheet's Copy location. A tap outside, or Escape, now just closes them.
+- **Fix: the editor's "Save to folder" button counted the wrong thing.** Its number was how many fields you'd changed, so one changed field read "Save to folder (1)", and then the confirm said it would save to twelve songs. The button now says how many songs it reaches, the same as the confirm: "Save to all 12".
 - **Fix: a paused song could start again by itself.** After a dropped connection the player tries the song again a few seconds later; if you pressed pause meanwhile, that try played it anyway. It now stays paused, ready where it was.
 
 ## 0.23.1 (2026-12-20)

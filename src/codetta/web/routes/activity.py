@@ -89,8 +89,12 @@ def register(app, shared) -> None:
         except LibraryPathError as exc:  # e.g. it moved files in the inbox, and there's no inbox folder now
             raise HTTPException(409, f"This change can't be undone any more: {exc}") from exc
         lib_index.mark_dirty(r.path for r in outcome.results if r.ok)
-        if entry["undo"].get("type") == "moves" and outcome.reverse:
-            lib_index.mark_dirty(p for pair in outcome.reverse["moves"] for p in pair if not is_special(p))
+        # Files moved back (an Organize, alone or with the tags its tagger scripts wrote): the index follows both ends.
+        rev = outcome.reverse or {}
+        moves = [m for part in (rev.get("parts") or [rev]) if isinstance(part, dict) and part.get("type") == "moves"
+                 for m in part.get("moves") or []]
+        if moves:
+            lib_index.mark_dirty(p for pair in moves for p in pair if not is_special(p))
             art_cache.clear()
         done = [r for r in outcome.results if r.ok]
         skipped = [r for r in outcome.results if r.skipped]

@@ -132,6 +132,8 @@ STEPS = [
     ("move files", None, ("POST", "/api/files/move", lambda c: {"paths": _files(c)[:2], "to": "Some Artist"})),
     ("delete files", None, ("POST", "/api/files/delete", lambda c: {"paths": _files(c)[:2]})),
     ("organize", None, ("POST", "/api/organize/apply", {"folder": F, "pattern": "{albumartist}/{album}/{tracknumber} {title}"})),
+    # With tagger scripts on, Organize also writes what they change in the tags (#48): undone, tags and moves both.
+    ("organize with tagger scripts", _tagger_scripts, ("POST", "/api/organize/apply", {"folder": F, "pattern": "{albumartist}/{album}/{tracknumber} {title}"})),
 ] + [(f"preset {name}", None, ("POST", "/api/presets/apply", {"name": name, "folder": F, "mode": "overwrite", "dry_run": False}))
      for name in ("Album Folder", "Clean", "Explicit", "Single")]
 

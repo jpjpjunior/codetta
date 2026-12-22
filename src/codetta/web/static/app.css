@@ -5588,3 +5588,15 @@ body:has(.az-scrubber:not([hidden]):not(.az-off)) .browser { padding-right: max(
 .auto-action input { margin-top: 3px; flex: none; }
 .auto-action-text { display: grid; gap: 2px; }
 .auto-action-text .hint { margin: 0; }
+/* The smart playlist editor (js/smartlists.js openSmartEditor). */
+.smart-form { display: grid; gap: 12px; margin-top: 4px; }
+.smart-form .field input { width: 100%; }
+.smart-text { width: 100%; min-height: 220px; resize: vertical; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-strong, var(--border));
+  background: var(--bg); color: var(--text); font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; tab-size: 2; }
+.smart-status { margin: 0; min-height: 1.4em; }
+.smart-status.smart-bad { color: var(--danger); }
+.smart-row-buttons { display: inline-flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 760px) {
+  .smart-text, .smart-name { font-size: 16px; } /* an iPhone doesn't zoom in on them */
+  .smart-row-buttons .btn { min-height: 44px; }
+}

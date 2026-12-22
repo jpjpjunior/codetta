@@ -171,7 +171,9 @@ def _undo_multi(engine: MetadataEngine, resolve: Callable[[str], Path], art: Art
         else:
             skipped = all(r.skipped for r in rs)
             outcome.results.append(UndoResult(path, ok=False, skipped=skipped, error=next((r.error for r in rs if r.error), None)))
-    reverse = [p.reverse for p in parts if p.reverse]
+    # Redone the other way round: a move and then a tag write (Organize with tagger scripts: the tags put
+    # back where the files are, then the files moved back) is redone as a move, then the tags.
+    reverse = [p.reverse for p in reversed(parts) if p.reverse]
     if reverse:
         outcome.reverse = {"type": "multi", "parts": reverse}
     return outcome

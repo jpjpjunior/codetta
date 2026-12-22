@@ -136,8 +136,10 @@ export function ask({ title, message = "", details = null, confirmLabel = "OK", 
     };
     ok.onclick = () => finish(true);
     cancel.onclick = () => finish(false);
-    d.oncancel = (e) => { e.preventDefault(); finish(false); }; // Escape
-    d.onclick = (e) => { if (e.target === d) finish(false); }; // backdrop
+    // Escape or a tap outside: dismissed, not the second button. It answers null (falsy, so "if (!ok)" still
+    // reads it as no), and a dialog whose second button does something (Import and match) can tell it apart.
+    d.oncancel = (e) => { e.preventDefault(); finish(null); }; // Escape
+    d.onclick = (e) => { if (e.target === d) finish(null); }; // backdrop
     openDialog(d);
     setTimeout(() => (danger ? cancel : ok).focus(), 60); // safe default for destructive actions
   });

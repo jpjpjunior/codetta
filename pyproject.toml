@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codetta"
-version = "0.23.1"
+version = "0.23.3"
 description = "A private, self-hosted music library manager and music server: tags, MusicBrainz matching, organizing, and listening with mixes, in your browser and Subsonic apps"
 readme = "README.md"
 authors = [{ name = "gavndev" }]

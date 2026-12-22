@@ -560,3 +560,22 @@ def test_back_from_an_album_goes_up_and_never_loops(page):
         page.wait_for_timeout(500)
     assert seen == ["Northern Lights", "Library"], seen
     assert page.evaluate("location.hash") in ("#/", "")
+
+
+def test_a_tap_outside_a_dialog_is_neither_of_its_buttons(page):
+    """Import music asks "Quick import" or "Import and match": a tap outside the sheet (or Escape) closes
+    it and does neither, instead of counting as the second button (which opened the file picker)."""
+    page.evaluate("""() => {
+      const src = document.querySelector('script[type=module]').src.replace(/app\\.js.*/, 'js/dom.js');
+      window.__asked = import(src).then((m) => m.ask({ title: "Import music", confirmLabel: "Quick import", cancelLabel: "Import and match" }));
+    }""")
+    page.locator("#confirm-dialog[open]").wait_for()
+    page.mouse.click(5, 5)  # the backdrop, outside the sheet
+    assert page.evaluate("window.__asked") is None
+    page.evaluate("""() => {
+      const src = document.querySelector('script[type=module]').src.replace(/app\\.js.*/, 'js/dom.js');
+      window.__asked = import(src).then((m) => m.ask({ title: "Import music", confirmLabel: "Quick import", cancelLabel: "Import and match" }));
+    }""")
+    page.locator("#confirm-dialog[open]").wait_for()
+    page.locator("#confirm-cancel").click()
+    assert page.evaluate("window.__asked") is False  # the button itself still answers

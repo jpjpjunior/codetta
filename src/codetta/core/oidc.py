@@ -53,7 +53,7 @@ class OidcConfig:
     scopes: str = ""  # empty: openid profile email, plus groups when the provider lists it (Keycloak refuses it)
     username_claim: str = "preferred_username"
     group: str = ""  # if set, only people in this group get in
-    admin_group: str = ""  # if set, people in this group sign in as the owner (and only they do)
+    admin_group: str = ""  # if set, people in this group manage the library (each as themselves), and only they can sign in as the owner
     new_people: bool = True  # someone with no Codetta account yet becomes a listener
     redirect_uri: str = ""  # empty: worked out from the address the page was opened at
 

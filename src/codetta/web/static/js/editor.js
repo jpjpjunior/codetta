@@ -760,8 +760,10 @@ function updateSaveButton() {
   const covers = ed && folderPaths.every((p) => ed.paths.includes(p));
   els.editorSaveFolder.hidden = !ed || covers;
   els.editorSaveFolder.disabled = n === 0;
-  const where = isSearch() ? "Save to all results" : "Save to folder";
-  els.editorSaveFolder.textContent = n ? `${where} (${n})` : where;
+  // It says how many songs it reaches, as its confirm does ("Save to all 12"), never the number of
+  // changed fields: "Save to folder (1)" read as one song, then the confirm said twelve.
+  els.editorSaveFolder.textContent = isSearch() ? tr("Save to all results")
+    : folderPaths.length ? tr("Save to all {n}", { n: folderPaths.length }) : tr("Save to folder");
   renderChangesPopover(folderPaths.length);
 }
 

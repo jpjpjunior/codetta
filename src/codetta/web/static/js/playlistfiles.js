@@ -8,7 +8,7 @@ import { openToolsMenu } from "./tools.js";
 import { copyText } from "./account.js";
 import { skReady } from "./inbox.js";
 import { setBang } from "./search.js";
-import { addSmartFiles } from "./smartlists.js";
+import { addSmartFiles, openSmartEditor } from "./smartlists.js";
 
 // ---- Settings → Listening: save playlists as .m3u8 files ------------------------------------------
 
@@ -53,6 +53,8 @@ export function openPlaylistImport(anchor, done) {
       title: ".m3u and .m3u8 files from other players" },
     { icon: "upload", label: "From Spotify…", run: () => importSpotify(done),
       title: "From the data export you can ask Spotify for in your account's privacy settings" },
+    { icon: "spark", label: "New smart playlist…", run: async () => { if (await openSmartEditor()) done(); },
+      title: "Rules that pick the songs, and keep up as you listen (Navidrome's smart playlists)" },
     { icon: "spark", label: "Smart playlist (.nsp)…", run: async () => { if (await addSmartFiles()) done(); },
       title: "Navidrome's rules files: the songs are picked for you, and keep up as you listen" },
   ]);

@@ -10,7 +10,7 @@ from difflib import SequenceMatcher
 
 from fastapi import HTTPException, Query, Response
 
-from codetta.core.artistart import ArtistArt
+from codetta.core.artistart import ArtistArt, picture_folders
 from codetta.core.artistinfo import ArtistInfo
 from codetta.core.artists import pieces, resolve, top_folders
 from codetta.core.engine import MetadataError
@@ -39,8 +39,17 @@ def register(app, shared) -> None:
     settings = shared.settings
     lib_index = shared.lib_index
     connections = shared.connections
+    around: dict = {}  # the catalogue, and picture_folders() worked out from it
+
+    def folders_of(name: str) -> list[str]:
+        cat = shared.music_catalog.get()
+        hit = around.get("now")
+        if hit is None or hit[0] is not cat:
+            hit = around["now"] = (cat, picture_folders(cat))
+        return hit[1].get(sfold(name), [])
+
     art = ArtistArt(settings.music_dir, settings.config_dir / "artist-art", lambda: connections.enabled("deezer"),
-                    shared.fetch_catalog or shared.catalog_fetch, shared.download_art)
+                    shared.fetch_catalog or shared.catalog_fetch, shared.download_art, folders_of)
     shared.share(artist_art=art)
     info = ArtistInfo(settings.config_dir / "artist-info.json", shared.mb, shared.wiki_fetch,
                       shared.fetch_catalog or shared.catalog_fetch, connections.enabled)
@@ -240,7 +249,7 @@ def register(app, shared) -> None:
 
     @app.get("/api/artists/picture")
     def artist_picture(name: str = Query(..., max_length=300), folder: str = Query("", max_length=300)) -> Response:
-        """The artist's picture: artist.jpg in their folder, else Deezer's (when connected). 404: draw initials."""
+        """The artist's picture: artist.jpg in their folder or around their albums, else Deezer's (when connected). 404: draw initials."""
         if folder and folder not in top_folders(settings.music_dir).values():
             folder = ""  # only a real top-level folder of the library
         try:

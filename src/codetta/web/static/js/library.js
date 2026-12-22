@@ -750,6 +750,8 @@ function renderOrganizePreview() {
   if (problems.length) summary.push(problems.length === 1 ? "1 file can't move (see below)." : `${plural(problems.length, "file")} can't move (see below).`);
   if (kept.length) summary.push(kept.length === 1 ? "1 file stays where it is: not enough tags to place it (find its details first)."
     : `${plural(kept.length, "file")} stay where they are: not enough tags to place them (find their details first).`);
+  if (p.retag) summary.push(p.retag === 1 ? "Your tagger scripts also change 1 song's tags: that's written too."
+    : tr("Your tagger scripts also change the tags of {songs}: that's written too.", { songs: plural(p.retag, "song") }));
   if (byLidarr.length) summary.push(byLidarr.length === 1 ? "1 file stays where it is: Lidarr names the files in its folders (Settings → Connections → Lidarr)."
     : `${plural(byLidarr.length, "file")} stay where they are: Lidarr names the files in its folders (Settings → Connections → Lidarr).`);
   const unknown = moving.filter((m) => /(^|\/)Unknown (Artist|Album)\//.test(m.dst)).length;
@@ -767,8 +769,8 @@ function renderOrganizePreview() {
     warn,
     shown.length ? h("div", { class: "org-list" }, shown.map(row)) : null,
     shown.length < problems.length + kept.length + moving.length ? h("p", { class: "hint" }, `…and ${problems.length + kept.length + moving.length - shown.length} more`) : null);
-  go.disabled = !moving.length;
-  go.textContent = moving.length ? `Move ${plural(moving.length, "file")}` : "Move";
+  go.disabled = !moving.length && !p.retag;
+  go.textContent = moving.length ? `Move ${plural(moving.length, "file")}` : p.retag ? "Update tags" : "Move";
 }
 
 async function orgApply() {
@@ -783,6 +785,7 @@ async function orgApply() {
     closeDialog($("#organize-dialog"));
     const failed = res.results.filter((r) => !r.ok);
     if (failed.length) toast(`Moved ${plural(res.moved, "file")}; ${failed.length} couldn't move: ${failed[0].error}`, "error");
+    else if (!res.moved && res.retagged) toast(tr("Updated the tags of {songs}. Undo is in Activity.", { songs: plural(res.retagged, "song") }), "success");
     else toast(`Organized ${plural(res.moved, "file")}. Undo is in Activity.`, "success");
     state.selected.clear();
     renderSelectionBar();

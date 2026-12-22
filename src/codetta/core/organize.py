@@ -445,6 +445,22 @@ def with_tagger_scripts(sources: list[Source], scripts: list[str]) -> list[Sourc
     return out
 
 
+def script_changes(scripts: list[str], src: Source, album: dict | None = None, session: dict | None = None) -> dict[str, list[str]]:
+    """What tagger scripts change in one song's tags, to be written to it (Picard runs them before it
+    saves): each changed tag's new values, [] for a tag they remove. ``album`` and ``session`` hold what
+    $set_a and $set_s keep, shared by the caller between an album's songs and a run's."""
+    if not scripts:
+        return {}
+    stem, ext = os.path.splitext(src.rel.rsplit("/", 1)[-1])
+    changes, _ = patterns.run_tagger(scripts, src.tags, lambda k: src._hidden(k, stem, ext), album=album, session=session)
+    out = {}
+    for key, new in changes.items():
+        new = list(new) if new is not None else []
+        if new != list(src.tags.get(key) or []):
+            out[key] = new
+    return out
+
+
 def plan_moves(root: Root, sources: list[Source], pattern: str,
                library_roots: Iterable[str] = (), scripts: list[str] = ()) -> list[Move]:
     """Where each file would go. Reads nothing but names; writes nothing.

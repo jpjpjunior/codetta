@@ -525,7 +525,9 @@ export function pickImport({ quick = false } = {}) {
   const canFolder = "webkitdirectory" in folder && !isPhone();
   if (!canFolder) { files.click(); return; }
   ask({ title: "Import music", message: "Pick some files, or a whole folder (an album, or several).",
-    confirmLabel: "Choose a folder", cancelLabel: "Choose files" }).then((wantFolder) => (wantFolder ? folder : files).click());
+    confirmLabel: "Choose a folder", cancelLabel: "Choose files" }).then((wantFolder) => {
+    if (wantFolder !== null) (wantFolder ? folder : files).click(); // tapped outside: neither
+  });
 }
 
 async function importFiles(list, { to = null } = {}) {

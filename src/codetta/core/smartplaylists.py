@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 MAX_BYTES = 256 * 1024  # a rules file bigger than this isn't one
 MAX_RULES = 500
 MAX_DEPTH = 20
-MAX_SONGS = 5000  # with no limit of its own, a smart playlist still stops here
+MAX_SONGS = 100_000  # a safety stop for a rule gone wrong, never a real playlist's size (Navidrome has no cap at all)
 DAY = 86400
 
 # Navidrome's field names (lowercase) -> where the value comes from. "tag:x" reads tag x (every

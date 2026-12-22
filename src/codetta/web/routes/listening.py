@@ -3,7 +3,9 @@ player), ListenBrainz scrobbling, and plays reported by Codetta's player."""
 
 from __future__ import annotations
 
+import dataclasses
 import heapq
+import json
 import threading
 import time
 from collections import Counter
@@ -752,15 +754,86 @@ def register(app, shared) -> None:
         """Add a smart playlist from an .nsp file's text (the page reads the file you pick)."""
         shared.require_library()
         stem = body.file.rsplit("/", 1)[-1].rsplit(".", 1)[0] if body.file else "Smart playlist"
-        try:
-            rules = smart.parse(body.text, stem or "Smart playlist")
-        except smart.SmartError as exc:
-            raise HTTPException(422, f"That isn't a smart playlist Codetta can read: {exc}") from None
+        rules = smart_rules(body, stem or "Smart playlist")
         own = own_smart()
         if len(own) >= 200:
             raise HTTPException(409, "That's 200 smart playlists already: remove one first.")
         import secrets
-        own.append({"key": secrets.token_hex(6), "rules": rules.dump(), "from": "file", "file": body.file[:200]})
+        own.append({"key": secrets.token_hex(6), "rules": rules.dump(), "from": "file" if body.file else "editor", "file": body.file[:200]})
+        listening.set_pref("smart_playlists", own)
+        smart_cache.clear()
+        return smart_out()
+
+    def smart_rules(body: SmartIn, fallback: str = "Smart playlist"):
+        """The rules from the editor (or a file): its name field wins over a name in the text."""
+        try:
+            rules = smart.parse(body.text, fallback)
+        except smart.SmartError as exc:
+            raise HTTPException(422, f"Those rules can't be read: {exc}") from None
+        name = " ".join(body.name.split())
+        return dataclasses.replace(rules, name=name) if name else rules
+
+    def smart_count(rules) -> int:
+        """How many songs these rules pick right now (the editor shows it as you type)."""
+        cat = shared.music_catalog.get()
+        marks = listening.marks()
+        now = time.time()
+        lists: dict = {}
+        if rules.uses_playlists():
+            for pl in listening.playlists():
+                lists[f"id:{pl.id}"] = set(pl.paths)
+                lists.setdefault(f"name:{pl.name.casefold()}", set(pl.paths))
+        made = {m.id: m.paths for m in smart_mixes()[0]}
+        here = {s["here"].casefold(): s["id"] for s in smart_sources() if s["here"]}
+
+        def other(path: str, _here: str) -> list[str] | None:  # another smart playlist, by its file's name
+            sid = here.get(path.replace("\\", "/").casefold()) or next((i for h, i in here.items() if h.rsplit("/", 1)[-1] == path.rsplit("/", 1)[-1].casefold()), None)
+            return made.get(sid, []) if sid else None
+        return len(smart.songs(rules, smart.Library(cat, marks, lists, now, other), "", seed=mixes_mod.day_key(now, clock(mix_settings()))))
+
+    @app.post("/api/smart-playlists/check")
+    def check_smart_playlist(body: SmartIn) -> dict:
+        """Can these rules be read, and how many songs would they pick now? Nothing is saved."""
+        shared.require_library()
+        try:
+            rules = smart_rules(body)
+        except HTTPException as exc:
+            return {"ok": False, "error": exc.detail, "count": 0}
+        try:
+            count = smart_count(rules)
+        except Exception:  # noqa: BLE001 - no catalogue yet: the rules are fine, the count waits
+            count = None
+        return {"ok": True, "error": "", "count": count, "name": rules.name}
+
+    @app.get("/api/smart-playlists/{sid}/text")
+    def smart_playlist_text(sid: str) -> dict:
+        """A smart playlist's rules as the editor shows them (its name apart), and whether it can be edited
+        (your own) or only copied (an .nsp file in the library, which another server may read)."""
+        shared.require_library()
+        s = next((x for x in smart_sources() if x["id"] == sid), None)
+        if s is None:
+            raise HTTPException(404, "No such smart playlist")
+        if s["rules"] is not None:
+            rules = {k: v for k, v in s["rules"].dump().items() if k != "name"}
+            text = json.dumps(rules, indent=2, ensure_ascii=False)
+        elif s["source"] == "library":
+            try:
+                text = library.resolve(s["path"]).read_text("utf-8", errors="replace")[:smart.MAX_BYTES]
+            except (OSError, LibraryPathError):
+                text = ""
+        else:
+            text = json.dumps(next((d.get("rules") for d in own_smart() if str(d["key"]) == s["key"]), {}) or {}, indent=2, ensure_ascii=False)
+        return {"id": s["id"], "key": s["key"], "name": s["name"], "text": text, "editable": s["source"] == "yours", "error": s["error"]}
+
+    @app.put("/api/smart-playlists/{key}")
+    def edit_smart_playlist(key: str, body: SmartIn) -> dict:
+        """Change one of your own smart playlists: its rules and its name."""
+        shared.require_library()
+        own = own_smart()
+        d = next((x for x in own if str(x["key"]) == key), None)
+        if d is None:
+            raise HTTPException(404, "No such smart playlist (a library .nsp file can only be copied)")
+        d["rules"] = smart_rules(body, str(d.get("file") or "Smart playlist")).dump()
         listening.set_pref("smart_playlists", own)
         smart_cache.clear()
         return smart_out()
@@ -1077,9 +1150,11 @@ def register(app, shared) -> None:
                 raise HTTPException(404, "That mix isn't there today")
             cat = shared.music_catalog.get()
             from codetta.core.subsonic import make_id
-            tracks = [song_out(cat.songs[make_id("s", p)]) for p in m.paths if make_id("s", p) in cat.songs]
+            have = [i for p in m.paths if (i := make_id("s", p)) in cat.songs]
+            # A smart playlist can hold tens of thousands: the page gets the first SONGS_MAX (music apps get them all).
+            tracks = [song_out(cat.songs[i]) for i in have[:SONGS_MAX]]
             return {**mix_summary(m, cat), "tracks": tracks,
-                    "total": len(tracks), "plays": {t["path"]: songs[t["path"]].plays for t in tracks if t["path"] in songs},
+                    "total": len(have), "plays": {t["path"]: songs[t["path"]].plays for t in tracks if t["path"] in songs},
                     "starred": [t["path"] for t in tracks if t["path"] in songs and songs[t["path"]].starred]}
         if view in ("", "albums", "songs", "genres", "genre"):
             lib = library_now()

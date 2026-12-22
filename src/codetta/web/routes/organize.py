@@ -7,11 +7,13 @@ from codetta.core.library import is_special
 from codetta.core.engine import MetadataError
 from codetta.core.library import LibraryPathError, TooManyFilesError, audio_files
 from codetta.core.patterns import function_list
+from codetta.core.tagmap import is_tag_supported
 from codetta.core.organize import (
     DEFAULT_PATTERN,
     Move,
     PatternError,
     Source,
+    album_key,
     apply_moves,
     check_pattern,
     enabled_scripts,
@@ -22,6 +24,7 @@ from codetta.core.organize import (
     plan_moves,
     render,
     save_pattern,
+    script_changes,
     sound_of,
 )
 from codetta.core.organize import (
@@ -43,7 +46,7 @@ def register(app, shared) -> None:
     pattern_file = settings.config_dir / "organize.json"
     scripts_file = settings.config_dir / "tagger-scripts.json"
 
-    def organize_plan(body: OrganizeIn) -> tuple[str, list[Move]]:
+    def organize_plan(body: OrganizeIn) -> tuple[str, list[Move], list[Source]]:
         require_library()
         try:
             pattern = check_pattern(body.pattern) if body.pattern is not None else load_pattern(pattern_file)
@@ -73,7 +76,7 @@ def register(app, shared) -> None:
                 m.status, m.reason = "error", "That library is read-only, so it stays where it is"
             elif m.status == "move" and lidarr.names_files(m.src):
                 m.status, m.reason = "lidarr", "Lidarr names the files in its folders, so it stays where it is"
-        return pattern, moves + errors
+        return pattern, moves + errors, sources
 
     @app.get("/api/organize/settings")
     def organize_settings() -> dict:
@@ -176,40 +179,88 @@ def register(app, shared) -> None:
     @app.post("/api/organize/preview")
     def organize_preview(body: OrganizeIn) -> dict:
         """Where each file would go. Nothing is moved."""
-        pattern, moves = organize_plan(body)
+        pattern, moves, sources = organize_plan(body)
         counts = {k: sum(m.status == k for m in moves) for k in ("move", "same", "keep", "lidarr", "conflict", "error")}
+        # With tagger scripts on, Organize writes what they change in the tags too (#48): say how many it touches.
+        scripts = enabled_scripts(scripts_file)
+        retag = 0
+        if scripts:
+            moving = {m.src for m in moves if m.status in ("move", "same")}
+            albums: dict = {}
+            run: dict = {}
+            retag = sum(1 for s in sources if s.rel in moving and script_changes(scripts, s, albums.setdefault(album_key(s), {}), run))
         return {"pattern": pattern, "counts": counts, "extras": sum(len(m.companions) for m in moves),
-                "moves": [m.to_dict() for m in moves]}
+                "retag": retag, "moves": [m.to_dict() for m in moves]}
+
+    def write_script_tags(rels: list[str], errors: list) -> dict:
+        """Write what the tagger scripts that are on change in these songs (where they are now): the safe
+        write, each. Returns the undo record's files (before/after per song); problems go in ``errors``."""
+        scripts = enabled_scripts(scripts_file)
+        if not scripts or not rels:
+            return {}
+        undo: dict = {}
+        albums: dict = {}
+        run: dict = {}
+        with engine.batch() as wb:
+            for rel in rels:
+                try:
+                    meta = engine.load_metadata(library.resolve(rel))
+                    src = Source(rel, meta.tags, meta.format or "", "", sound_of(meta))
+                    changes = script_changes(scripts, src, albums.setdefault(album_key(src), {}), run)
+                    changes = {k: v for k, v in changes.items() if is_tag_supported(meta.format or "", k)}
+                    if not changes:
+                        continue
+                    after = engine.update_tags(library.resolve(rel), {k: (v or None) for k, v in changes.items()}, batch=wb).tags
+                except (MetadataError, LibraryPathError, OSError) as exc:
+                    errors.append({"path": rel, "error": library.message(exc)})
+                    continue
+                undo[rel] = {"before": {k: meta.tags.get(k, []) for k in changes}, "after": {k: after.get(k, []) for k in changes}}
+        return undo
 
     @app.post("/api/organize/apply")
     def organize_apply(body: OrganizeIn) -> dict:
         """Rename and move the files (and their extras). One undoable activity entry."""
-        pattern, moves = organize_plan(body)
+        pattern, moves, _ = organize_plan(body)
         lib_roots = [f["name"] for f in library.own_folders()]
         results = apply_moves(library.resolve, moves, library_roots=lib_roots)
         moved = [pair for r in results if r.ok for pair in r.moved]
         ok = [r for r in results if r.ok]
         failed = [r for r in results if not r.ok]
-        if results:
-            target = _name(ok[0].dst) if len(ok) == 1 else f"{len(ok)} songs"
-            message = (f"Organized {target}" if not failed else
-                       f"Organized {len(ok)} of {len(results)} songs" if ok else "Couldn't organize the songs")
+        # Tagger scripts named the files from the tags as they leave them; now those tags go in the files
+        # too, as Picard writes them when it saves (#48), so the folder and the tags always agree.
+        failed_writes: list[dict] = []
+        # (songs already where the pattern puts them too: their tags still follow the scripts)
+        tag_undo = write_script_tags([r.dst for r in ok] + [m.src for m in moves if m.status == "same"], failed_writes)
+        parts = ([{"type": "tags", "files": tag_undo}] if tag_undo else []) + ([{"type": "moves", "moves": [list(p) for p in moved]}] if moved else [])
+        undo = None if not parts else parts[0] if len(parts) == 1 else {"type": "multi", "parts": parts}  # undone: the tags, then the moves
+        if results or tag_undo:
+            if results:
+                target = _name(ok[0].dst) if len(ok) == 1 else f"{len(ok)} songs"
+                message = (f"Organized {target}" if not failed else
+                           f"Organized {len(ok)} of {len(results)} songs" if ok else "Couldn't organize the songs")
+            else:  # every song already in its place: only the tagger scripts changed something
+                message = f"Ran tagger scripts on {len(tag_undo)} song{'s' if len(tag_undo) != 1 else ''} while organizing"
+            changes = ([{"key": "location", "old": ok[0].src, "new": ok[0].dst}] if len(ok) == 1 else
+                       [{"key": "pattern", "old": "", "new": pattern}])
+            if tag_undo:
+                changes.append({"key": "tagger scripts", "old": "", "new": f"{len(tag_undo)} song{'s' if len(tag_undo) != 1 else ''} retagged"})
             activity.add(
-                "organize", message, ok=not failed,
-                files=[r.dst for r in ok] + [r.src for r in failed],
-                changes=[{"key": "location", "old": ok[0].src, "new": ok[0].dst}] if len(ok) == 1 else
-                        [{"key": "pattern", "old": "", "new": pattern}],
-                errors=[{"path": r.src, "error": r.error or ""} for r in failed],
-                undo={"type": "moves", "moves": [list(p) for p in moved]} if moved else None,
+                "organize", message, ok=not failed and not failed_writes,
+                files=[r.dst for r in ok] + [r.src for r in failed] + [p for p in tag_undo if p not in {r.dst for r in ok}],
+                changes=changes,
+                errors=[{"path": r.src, "error": r.error or ""} for r in failed] + failed_writes,
+                undo=undo,
             )
+        lib_index.mark_dirty(list(tag_undo))
         lib_index.mark_dirty([p for pair in moved for p in pair if not is_special(p)])  # the index covers the library only
         art_cache.clear()
         return {
-            "moved": len(ok), "failed": len(failed), "extras": len(moved) - len(ok),
+            "moved": len(ok), "failed": len(failed), "extras": len(moved) - len(ok), "retagged": len(tag_undo),
             "results": [{"src": r.src, "dst": r.dst, "ok": r.ok, "error": r.error} for r in results],
             # Not attempted: the name is taken (maybe a duplicate) or the file couldn't be read.
             "held": [{"src": m.src, "dst": m.dst, "status": m.status, "reason": m.reason} for m in moves
                      if m.status in ("conflict", "error", "keep", "lidarr")],
         }
 
-    shared.share(organize_apply=organize_apply, organize_preview=organize_preview, pattern_file=pattern_file)
+    shared.share(organize_apply=organize_apply, organize_preview=organize_preview, pattern_file=pattern_file,
+                 tagger_scripts=lambda: enabled_scripts(scripts_file))

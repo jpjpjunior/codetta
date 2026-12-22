@@ -87,3 +87,87 @@ def test_run_on_the_files_shows_first_then_writes_and_undo_puts_back(lib):
     assert c.post(f"/api/activity/{entry['id']}/undo").status_code == 200
     tags = engine.load_metadata(album / "02.flac").tags
     assert tags.get("comment") == ["rip"] and "source" not in tags
+
+
+# Eric-sson's script (issue #48): only the first album artist, without "feat." and the like.
+ERIC = r"""$set(albumartist,$getmulti(%albumartists%,0))
+$set(albumartist,$rreplace(%albumartist%, feat\..*,))
+$set(albumartist,$rreplace(%albumartist%, ft\..*,))
+$set(albumartist,$rreplace(%albumartist%, featuring .*,))
+$set(albumartist,$rreplace(%albumartist%, with .*,))
+$set(albumartistsort,%albumartist%)
+$set(artistsort,%artist%)"""
+
+
+def test_organize_writes_what_the_scripts_change_and_undo_and_redo_follow(tmp_path):
+    """Issue #48: the scripts named the folder "1nonly", but the files kept "1nonly & SXMPRA", which is
+    what Plex reads. Organize now writes what they change, so folder and tags agree; one undo puts the
+    files and their tags back, and undoing that does it all again."""
+    music = tmp_path / "music"
+    single = music / "In" / "Step Back"
+    single.mkdir(parents=True)
+    engine = MetadataEngine()
+    f = single / "01.flac"
+    shutil.copy2(FIXTURES_DIR / "sample.flac", f)
+    engine.update_tags(f, {"title": "Step Back!", "artist": "1nonly & SXMPRA", "albumartist": "1nonly & SXMPRA",
+                           "albumartists": ["1nonly", "SXMPRA"], "album": "Step Back!", "tracknumber": "1"})
+    before = engine.load_metadata(f).tags  # (tags, as test_undo_everything compares: a write may change FLAC padding)
+    with TestClient(create_app(Settings(music_dir=music, config_dir=tmp_path / "config", auth=False))) as c:
+        c.put("/api/tagger-scripts", json={"scripts": [{"name": "Main artist", "script": ERIC}]})
+        res = c.post("/api/organize/apply", json={"folder": "In/Step Back", "pattern": "{albumartist}/{album}/{tracknumber} {title}"}).json()
+        assert res["moved"] == 1
+        dst = music / res["results"][0]["dst"]
+        assert res["results"][0]["dst"].startswith("1nonly/")
+        tags = engine.load_metadata(dst).tags
+        assert tags["albumartist"] == ["1nonly"] and tags["albumartistsort"] == ["1nonly"]
+        entry = c.get("/api/activity", params={"limit": 1}).json()[0]
+        assert c.post(f"/api/activity/{entry['id']}/undo").status_code == 200
+        assert engine.load_metadata(f).tags == before and not dst.exists()  # back where it was, every tag as it was
+        again = c.get("/api/activity", params={"limit": 1}).json()[0]
+        assert c.post(f"/api/activity/{again['id']}/undo").status_code == 200  # undo the undo: done again
+        assert engine.load_metadata(dst).tags["albumartist"] == ["1nonly"] and not f.exists()
+
+
+def test_a_match_runs_the_scripts_too(tmp_path):
+    """Issue #48: matched (Match, the Inbox, Auto-match), a song gets the scripts' changes in the same
+    write, shown in the review as the tagger scripts', as Picard runs them before it saves."""
+    from tests.test_musicbrainz import ALBUM, REL, FakeMB, PASSWORD
+
+    music = tmp_path / "music"
+    album = music / "Coda Tester" / "Fixture Album"
+    album.mkdir(parents=True)
+    engine = MetadataEngine()
+    for n, title in ((1, "Opening"), (2, "Middle"), (3, "Closing")):
+        shutil.copy2(FIXTURES_DIR / "sample.flac", album / f"0{n}.flac")
+        engine.update_tags(album / f"0{n}.flac", {"title": title, "tracknumber": str(n)})
+    app = create_app(Settings(music_dir=music, config_dir=tmp_path / "config"), fetch_mb=FakeMB(), fetch_art=lambda url: None)
+    with TestClient(app) as c:
+        c.post("/api/auth/setup", json={"username": "owner", "password": PASSWORD})
+        c.put("/api/connections", json={"enabled": {"musicbrainz": True}})
+        c.put("/api/tagger-scripts", json={"scripts": [{"name": "Shout", "script": "$set(albumartist,$upper(%albumartist%))"}]})
+        p = c.post("/api/musicbrainz/preview", json={"folder": "Coda Tester/Fixture Album", "release": REL}).json()
+        change = p["files"][0]["changes"]["albumartist"]
+        assert change["new"] == ["CODA TESTER"] and change["by"] == "Tagger scripts"
+        assert c.post("/api/musicbrainz/apply", json={"folder": "Coda Tester/Fixture Album", "release": REL}).json()["updated"] == 3
+        assert engine.load_metadata(album / "01.flac").tags["albumartist"] == ["CODA TESTER"]
+    assert ALBUM  # (the fake MusicBrainz's release)
+
+
+def test_organize_with_every_song_in_place_still_logs_and_undoes_the_scripts(tmp_path):
+    """Nothing to move, but the scripts change a tag: that's an Activity entry with its own undo."""
+    music = tmp_path / "music"
+    (music / "Band" / "Rec").mkdir(parents=True)
+    engine = MetadataEngine()
+    f = music / "Band" / "Rec" / "1 Song.flac"
+    shutil.copy2(FIXTURES_DIR / "sample.flac", f)
+    engine.update_tags(f, {"title": "Song", "albumartist": "Band", "album": "Rec", "tracknumber": "1", "comment": "rip"})
+    with TestClient(create_app(Settings(music_dir=music, config_dir=tmp_path / "config", auth=False))) as c:
+        c.put("/api/tagger-scripts", json={"scripts": [{"name": "Tidy", "script": "$delete(comment)"}]})
+        body = {"folder": "Band/Rec", "pattern": "{albumartist}/{album}/{tracknumber} {title}"}
+        assert c.post("/api/organize/preview", json=body).json()["retag"] == 1
+        res = c.post("/api/organize/apply", json=body).json()
+        assert res["moved"] == 0 and res["retagged"] == 1 and "comment" not in engine.load_metadata(f).tags
+        entry = c.get("/api/activity", params={"limit": 1}).json()[0]
+        assert entry["can_undo"] and "tagger scripts" in entry["message"]
+        assert c.post(f"/api/activity/{entry['id']}/undo").status_code == 200
+        assert engine.load_metadata(f).tags["comment"] == ["rip"]

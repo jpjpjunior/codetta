@@ -186,6 +186,7 @@ export function bindEvents() {
     if (!here) { pickImport(); return; }
     const quick = await ask({ title: "Import music", message: tr("Into “{folder}” as it is, or to your inbox to be matched and placed?", { folder: here.split("/").pop() }),
       confirmLabel: "Quick import here", cancelLabel: "Import and match" });
+    if (quick === null) return; // tapped outside: neither
     pickImport({ quick });
   });
   $("#pw-toggle").addEventListener("click", () => setPasswordOpen($("#password-form").hidden));

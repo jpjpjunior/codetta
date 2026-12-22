@@ -178,3 +178,50 @@ def test_at_folders_are_artist_folders_too(tmp_path):
     for name in ("@Foo", "Bar", "@eaDir", ".hidden"):
         (tmp_path / name).mkdir()
     assert set(top_folders(tmp_path).values()) == {"@Foo", "Bar"}
+
+
+def _catalog(*songs):
+    from codetta.core.subsonic import Catalog
+    return Catalog([(path, 1, 0, {"tags": {"album": [album], "albumartist": artists, "artist": artists}})
+                    for path, album, *artists in songs])
+
+
+def test_artist_pictures_are_looked_for_around_the_albums():
+    """Discussion #51: artist.jpg counts wherever the artist's albums are, not only in a top-level
+    folder with their exact name."""
+    from codetta.core.artistart import picture_folders
+    found = picture_folders(_catalog(
+        ("FLAC/Radiohead/Kid A/CD1/01.flac", "Kid A", "Radiohead"),
+        ("FLAC/Radiohead/Kid A/CD 2/01.flac", "Kid A", "Radiohead"),
+        ("B/Beatles, The/Help!/01.flac", "Help!", "The Beatles"),
+        ("K/Kylie/Disco/01.flac", "Disco", "Kylie"),  # an album, not a disc
+        ("Loose Album/01.flac", "Loose Album", "Someone")))
+    assert found["radiohead"] == ["FLAC/Radiohead", "FLAC/Radiohead/Kid A"]
+    assert found["the beatles"] == ["B/Beatles, The", "B/Beatles, The/Help!"]
+    assert found["kylie"] == ["K/Kylie", "K/Kylie/Disco"]
+    assert found["someone"] == ["Loose Album"]  # never the music folder itself
+
+
+def test_a_guest_never_gets_the_hosts_picture():
+    from codetta.core.artistart import picture_folders
+    found = picture_folders(_catalog(
+        ("Rap/Drake/Together/01.flac", "Together", "Drake", "Future"),
+        ("Rap/Drake/Solo Guest/01.flac", "Solo Guest", "Guest"),
+        ("Shared/One/01.flac", "One", "Ann"), ("Shared/Two/01.flac", "Two", "Bob")))
+    assert found["drake"] == ["Rap/Drake"]
+    assert "future" not in found
+    assert found["guest"] == ["Rap/Drake/Solo Guest"]
+    assert found["ann"] == ["Shared/One"] and found["bob"] == ["Shared/Two"]  # nobody's folder
+
+
+def test_near_the_albums_only_artist_jpg_counts_and_no_connection_is_needed(tmp_path):
+    from codetta.core.artistart import ArtistArt
+    folder = tmp_path / "music" / "FLAC" / "Radiohead"
+    folder.mkdir(parents=True)
+    art = ArtistArt(tmp_path / "music", tmp_path / "cache", lambda: False,
+                    lambda u: (_ for _ in ()).throw(AssertionError("no network")), lambda u: None,
+                    lambda name: ["FLAC/Radiohead"])
+    (folder / "folder.jpg").write_bytes(JPEG)
+    assert art.picture("Radiohead") is None
+    (folder / "artist.jpg").write_bytes(JPEG)
+    assert art.picture("Radiohead") == (JPEG, "image/jpeg")

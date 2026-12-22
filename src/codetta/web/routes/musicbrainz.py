@@ -59,6 +59,7 @@ from codetta.core.musicbrainz import (
 )
 from codetta.core.providers import ProviderError
 from codetta.core.tagmap import FIELDS, is_tag_supported
+from codetta.core.organize import Source, script_changes, sound_of
 from codetta.web.common import (
     MAX_IDENTIFY,
     MAX_PATH_CHARS,
@@ -509,6 +510,8 @@ def register(app, shared) -> None:
             now = fingerprint((t.id, track_tags(release, t, album)) for t in tracks)
             since = changed_keys(seen, now) if seen is not None else None
             hand = hand_edits(*activity.history(), rels)
+        script_album: dict = {}  # what tagger scripts' $set_a keep, shared by this album's songs
+        script_run: dict = {}
         files = []
         for rel in rels:
             if rel in errors:
@@ -545,6 +548,20 @@ def register(app, shared) -> None:
                             changes.pop(key, None)  # the action put it back as it was
                             continue
                         changes[key] = {"old": old, "new": new or [], "by": label}
+                # Settings → Library → Tagger scripts (Picard's), on the song as the match and the actions leave
+                # it, in the same write and undo: Picard runs them before it saves (#48).
+                scripts = shared.tagger_scripts() if hasattr(shared, "tagger_scripts") else []
+                if scripts:
+                    after = {**meta.tags, **{k: c["new"] for k, c in changes.items()}}
+                    src = Source(rel, after, meta.format or "", "", sound_of(meta))
+                    for key, new in script_changes(scripts, src, script_album, script_run).items():
+                        if not is_tag_supported(meta.format or "", key):
+                            continue
+                        old = meta.tags.get(key, [])
+                        if new == old:
+                            changes.pop(key, None)  # the script put it back as the file had it
+                            continue
+                        changes[key] = {"old": old, "new": new, "by": "Tagger scripts"}
             held_total += len(held)
             target = library.resolve(rel)
             try:
