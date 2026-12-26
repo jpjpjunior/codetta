@@ -39,11 +39,12 @@ export const searchQuery = (key = state.path) => (isSearchKey(key) ? key.slice(1
 
 export function pathFromHash(hash = location.hash) {
   if (/^#activity\/?$/.test(hash)) return `${YOURS}activity`;
-  const y = /^#yours(?:\/(starred|most|recent|stats|albums|songs|genres|playlist\/(\d+)|genre\/([^/]+)|album\/([A-Za-z0-9_-]+)|mix\/([a-z0-9-]+)))?\/?$/.exec(hash);
+  const y = /^#yours(?:\/(starred|most|recent|stats|albums|songs|genres|playlist\/(\d+)|genre\/([^/]+)|album\/([A-Za-z0-9_-]+)|mix\/([a-z0-9-]+)|era\/(\d{4}s?)))?\/?$/.exec(hash);
   if (y) {
     if (y[2]) return `${YOURS}playlist:${y[2]}`;
     if (y[4]) return `${YOURS}album:${y[4]}`;
     if (y[5]) return `${YOURS}mix:${y[5]}`;
+    if (y[6]) return `${YOURS}era:${y[6]}`;
     if (y[3]) { try { return `${YOURS}genre:${decodeURIComponent(y[3])}`; } catch { return `${YOURS}genres`; } }
     return YOURS + (y[1] || "");
   }

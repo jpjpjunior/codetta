@@ -4937,6 +4937,50 @@ dialog.sheet.mm { width: min(1060px, calc(100vw - 32px)); }
 :root[dir="rtl"] .st-meter, :root[dir="rtl"] .st-hbar-fill { transform-origin: right; }
 
 /* Bringing in a ListenBrainz history, and the page before anything's been played. */
+/* Audiophile breakdown & Library timeline (stats.js) */
+.st-qbar { display: flex; gap: 2px; height: 12px; border-radius: 999px; overflow: hidden; background: var(--hover); margin-bottom: 12px; }
+.st-qseg { min-width: 4px; transition: opacity var(--dur-fast) ease; }
+.st-q-hires { background: var(--spot); }
+.st-q-lossless { background: color-mix(in oklab, var(--text) 68%, transparent); }
+.st-q-lossy { background: color-mix(in oklab, var(--muted) 45%, transparent); }
+.st-q-unknown { background: var(--border-strong); }
+.st-qlegend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 20px; font-size: 13px; }
+.st-qitem { display: inline-flex; align-items: center; gap: 7px; color: var(--text); text-decoration: none; }
+.st-qlink:hover .st-qname { color: var(--spot); text-decoration: underline; }
+.st-qdot { width: 9px; height: 9px; border-radius: 999px; flex: none; }
+.st-qname { font-weight: 650; }
+.st-qval { color: var(--muted); font-variant-numeric: tabular-nums; }
+.st-audio-two { margin-bottom: 18px; }
+.st-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.st-chips-sub { margin-top: 8px; }
+.st-chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 12.5px; text-decoration: none; }
+.st-chip-link:hover { border-color: var(--spot); background: var(--accent-soft); }
+.st-chip-k { font-weight: 650; }
+.st-chip-v { color: var(--muted); font-variant-numeric: tabular-nums; }
+.st-curation { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.st-cur-card { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, transform var(--dur-fast) ease; }
+.st-cur-card:hover { border-color: var(--spot); background: var(--hover); transform: translateY(-1px); }
+.st-cur-card.is-hi { border-color: color-mix(in oklab, var(--spot) 40%, transparent); background: var(--accent-soft); }
+.st-cur-card.is-ok .st-cur-val { color: var(--accent); font-size: 15px; }
+.st-cur-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+.st-cur-val { font-size: 20px; font-weight: 750; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.st-cur-q { font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--faint); margin-top: 2px; }
+.st-decades { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.st-decade { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 13px; text-decoration: none;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease; }
+.st-decade:hover { border-color: var(--spot); background: var(--accent-soft); color: var(--spot); }
+.st-decade-lbl { font-weight: 700; font-variant-numeric: tabular-nums; }
+.st-decade-n { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.st-tl-col { cursor: pointer; text-decoration: none; }
+.st-undated { margin-top: 8px; }
+@media (max-width: 760px) {
+  .st-curation { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .st-import { display: flex; align-items: center; gap: 16px 24px; flex-wrap: wrap; padding: 16px 18px; margin: 8px 0 30px; border-radius: 16px;
   border: 1px solid var(--border); background: var(--surface); }
 .st-import-text { flex: 1 1 320px; min-width: 0; }

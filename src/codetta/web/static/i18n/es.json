@@ -4106,6 +4106,21 @@
   "Missing": "Falta",
   "Only these": "Solo estas",
   "Unmatched": "Sin emparejar",
-  "Uses songs from every mounted library.": "Usa canciones de todas las bibliotecas montadas."
+  "Uses songs from every mounted library.": "Usa canciones de todas las bibliotecas montadas.",
+  "Audiophile breakdown": "Desglose audiófilo",
+  "Lossy": "Con pérdida",
+  "Formats": "Formatos",
+  "Bit depth & sample rate": "Profundidad de bits y frecuencia de muestreo",
+  "Hi-Res audio": "Audio Hi-Res",
+  "Missing ReplayGain": "Sin ReplayGain",
+  "Missing lyrics": "Sin letra",
+  "Missing cover art": "Sin portada",
+  "All set": "Todo listo",
+  "Search {q}": "Buscar {q}",
+  "Library timeline": "Línea temporal de la biblioteca",
+  "From {a}. Click a decade or year to browse and shuffle.": "De {a}. Haz clic en una década o año para explorar y reproducir en aleatorio.",
+  "{a} – {b}. Click any decade or year to browse and shuffle.": "{a} – {b}. Haz clic en cualquier década o año para explorar y reproducir en aleatorio.",
+  "Albums by release year": "Álbumes por año de lanzamiento",
+  "{x} without a release year.": "{x} sin año de lanzamiento."
  }
 }

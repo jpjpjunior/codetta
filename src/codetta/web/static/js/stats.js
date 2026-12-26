@@ -347,6 +347,163 @@ function importCard(whole, source = "listenbrainz") {
 /** Last.fm's card shows once there's something to do with it: an account connected, plays brought in, or an import going. */
 const lastfmCard = (d) => (d.lastfm && (d.lastfm.connected || d.lastfm.imported || d.lastfm.job) ? importCard(d, "lastfm") : null);
 
+// ---- Audiophile library breakdown & release-year timeline (Roon-style) ---------------------------------
+
+function fmtBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!n) return "";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, v = n;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${v >= 100 || i < 2 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+function pctLabel(part, total) {
+  if (!total || !part) return "0%";
+  const p = (part / total) * 100;
+  return p < 1 ? "<1%" : `${Math.round(p)}%`;
+}
+
+function searchHref(q) {
+  return hashFor(`${SEARCH}${q}`);
+}
+
+function audiophileSection(lib) {
+  if (!lib || !lib.totals?.songs) return null;
+  const total = lib.totals.songs;
+  const tiers = lib.tiers || {};
+  const tierDefs = [
+    ["hires", "Hi-Res", "bits>=24"],
+    ["lossless", "Lossless", ""],
+    ["lossy", "Lossy", ""],
+  ].filter(([k]) => (tiers[k] || 0) > 0);
+
+  const bar = h("div", { class: "st-qbar", role: "img",
+    "aria-label": tierDefs.map(([k, lbl]) => `${tr(lbl)}: ${num(tiers[k])} (${pctLabel(tiers[k], total)})`).join(", ") },
+    tierDefs.map(([k, lbl]) => {
+      const seg = h("span", { class: `st-qseg st-q-${k}`, title: `${tr(lbl)}: ${num(tiers[k])} (${pctLabel(tiers[k], total)})` });
+      seg.style.setProperty("flex-grow", String(tiers[k]));
+      return seg;
+    }));
+
+  const legend = h("div", { class: "st-qlegend" }, tierDefs.map(([k, lbl, q]) => {
+    const inner = [
+      h("span", { class: `st-qdot st-q-${k}`, "aria-hidden": "true" }),
+      h("span", { class: "st-qname" }, lbl),
+      h("span", { class: "st-qval", translate: "no" }, `${num(tiers[k])} · ${pctLabel(tiers[k], total)}`),
+    ];
+    return q ? h("a", { class: "st-qitem st-qlink", href: searchHref(q) }, inner) : h("span", { class: "st-qitem" }, inner);
+  }));
+
+  const fmtMost = Math.max(1, ...(lib.formats || []).map((f) => f.count));
+  const fmtBars = h("div", { class: "st-part" },
+    h("h3", {}, "Formats"),
+    h("div", { class: "st-bars" }, (lib.formats || []).slice(0, 8).map((f) => {
+      const fill = h("span", { class: `st-hbar-fill st-q-${f.tier || "lossless"}` });
+      fill.style.setProperty("--v", String(f.count / fmtMost));
+      const label = f.query ? h("a", { class: "st-hbar-name", href: searchHref(f.query), translate: "no" }, f.name)
+        : h("span", { class: "st-hbar-name", translate: "no" }, f.name);
+      return h("div", { class: "st-hbar" }, label, h("span", { class: "st-hbar-track", "aria-hidden": "true" }, fill),
+        h("span", { class: "st-count", translate: "no" }, num(f.count)));
+    })));
+
+  const depthChips = (lib.bit_depths || []).map((b) => {
+    const body = [h("span", { class: "st-chip-k", translate: "no" }, b.label), h("span", { class: "st-chip-v", translate: "no" }, num(b.count))];
+    return b.query ? h("a", { class: "st-chip st-chip-link", href: searchHref(b.query) }, body)
+      : h("span", { class: "st-chip" }, body);
+  });
+  const rateChips = (lib.sample_rates || []).map((r) => h("span", { class: "st-chip" },
+    h("span", { class: "st-chip-k", translate: "no" }, r.label), h("span", { class: "st-chip-v", translate: "no" }, num(r.count))));
+
+  const specs = h("div", { class: "st-part" },
+    h("h3", {}, "Bit depth & sample rate"),
+    depthChips.length ? h("div", { class: "st-chips" }, depthChips) : null,
+    rateChips.length ? h("div", { class: "st-chips st-chips-sub" }, rateChips) : null);
+
+  const c = lib.curation || {};
+  const curationItems = [
+    { label: "Hi-Res audio", count: c.hires || 0, query: "bits>=24", positive: true },
+    { label: "Missing ReplayGain", count: c.missing_replaygain || 0, query: "missing:replaygain" },
+    { label: "Missing lyrics", count: c.missing_lyrics || 0, query: "missing:lyrics" },
+    { label: "Missing cover art", count: c.missing_art || 0, query: "missing:art" },
+    { label: "Unmatched", count: c.unmatched || 0, query: "unmatched:true" },
+  ];
+  const curationStrip = h("div", { class: "st-curation" }, curationItems.map((it) => {
+    const ok = !it.positive && it.count === 0;
+    return h("a", { class: `st-cur-card${ok ? " is-ok" : ""}${it.positive ? " is-hi" : ""}`, href: searchHref(it.query),
+      title: tr("Search {q}", { q: it.query }) },
+      h("span", { class: "st-cur-label" }, it.label),
+      h("span", { class: "st-cur-val", translate: "no" }, ok ? tr("All set") : num(it.count)),
+      h("span", { class: "st-cur-q", translate: "no" }, it.query));
+  }));
+
+  const durMins = Math.round((lib.totals.duration || 0) / 60);
+  const meta = [plural(total, "song"), plural(lib.totals.albums, "album"), durMins ? listened(durMins) : "", fmtBytes(lib.totals.bytes)]
+    .filter(Boolean).join("\u00a0· ");
+  return sec("Audiophile breakdown", meta, bar, legend, h("div", { class: "st-two st-audio-two" }, fmtBars, specs), curationStrip);
+}
+
+function libraryTimelineSection(lib) {
+  const tl = lib?.timeline;
+  if (!tl || !tl.years?.length) return null;
+  const years = tl.years;
+  const decades = tl.decades || [];
+  const firstY = years[0].year;
+  const lastY = years[years.length - 1].year;
+  const sub = firstY === lastY
+    ? tr("From {a}. Click a decade or year to browse and shuffle.", { a: String(firstY) })
+    : tr("{a} – {b}. Click any decade or year to browse and shuffle.", { a: String(firstY), b: String(lastY) });
+
+  const decadeRow = h("div", { class: "st-decades" }, decades.map((d) => h("a", {
+    class: "st-decade", href: hashFor(`${YOURS}era:${d.label}`),
+    title: `${d.label} · ${plural(d.albums, "album")} · ${plural(d.songs, "song")}`,
+  }, h("span", { class: "st-decade-lbl", translate: "no" }, d.label),
+    h("span", { class: "st-decade-n", translate: "no" }, num(d.albums || d.songs)))));
+
+  const metric = years.some((y) => y.albums > 0) ? "albums" : "songs";
+  const top = axisTop(Math.max(1, ...years.map((y) => y[metric])));
+  const tip = h("div", { class: "st-tip", hidden: true, translate: "no" });
+  const cols = h("div", { class: "st-cols st-tl-cols" }, years.map((y, i) => {
+    const bar = h("span", { class: "st-bar" });
+    bar.style.setProperty("--v", String(y[metric] / top));
+    return h("a", {
+      class: `st-col st-tl-col${y[metric] ? "" : " zero"}`,
+      href: hashFor(`${YOURS}era:${y.year}`),
+      dataset: { i: String(i) },
+      "aria-label": `${y.year}: ${plural(y.albums, "album")}, ${plural(y.songs, "song")}`,
+    }, bar);
+  }));
+  const plot = h("div", { class: "st-plot" }, h("span", { class: "st-line st-line-top" }), h("span", { class: "st-line st-line-mid" }), cols, tip);
+  const grid = `repeat(${years.length}, minmax(0, 1fr))`;
+  cols.style.setProperty("grid-template-columns", grid);
+  const show = (e) => {
+    const col = e.target.closest?.(".st-col");
+    if (!col) { tip.hidden = true; return; }
+    const y = years[Number(col.dataset.i)];
+    setKids(tip, h("strong", {}, String(y.year)), h("span", {}, [plural(y.albums, "album"), plural(y.songs, "song")].join(" · ")));
+    tip.hidden = false;
+    const half = tip.offsetWidth / 2;
+    const x = Math.min(Math.max(col.offsetLeft + col.offsetWidth / 2, half), plot.clientWidth - half);
+    tip.style.setProperty("left", `${x}px`);
+    for (const c of cols.children) c.classList.toggle("on", c === col);
+  };
+  const hide = () => { tip.hidden = true; for (const c of cols.children) c.classList.remove("on"); };
+  plot.addEventListener("pointermove", show);
+  plot.addEventListener("pointerleave", hide);
+
+  const last = years.length - 1;
+  const edges = years.length > 12;
+  const x = h("div", { class: "st-x", "aria-hidden": "true" }, years.map((y, i) => h("span",
+    { class: `st-tick${!edges ? "" : i === 0 ? " first" : i === last ? " last" : ""}` },
+    ticked(years.length, i) ? h("span", { translate: "no" }, String(y.year)) : null)));
+  x.style.setProperty("grid-template-columns", grid);
+  const yAxis = h("div", { class: "st-y", "aria-hidden": "true", translate: "no" }, h("span", { class: "st-y-size" }, num(top)),
+    h("span", { class: "st-y-top" }, num(top)), h("span", { class: "st-y-mid" }, num(top / 2)), h("span", { class: "st-y-zero" }, "0"));
+  const chart = h("figure", { class: "st-chart", role: "img", "aria-label": tr("Albums by release year") }, yAxis, plot, x);
+  const undated = tl.undated_albums ? h("p", { class: "hint st-undated" }, tr("{x} without a release year.", { x: plural(tl.undated_albums, "album") })) : null;
+  return sec("Library timeline", sub, decadeRow, chart, undated);
+}
+
 // ---- The page ------------------------------------------------------------------------------------------
 
 export function renderYoursStats(f) {
@@ -360,5 +517,7 @@ export function renderYoursStats(f) {
       : [tiles(s),
         sec("Plays over time", SPAN[s.period], timelineChart(s)),
         quiet ? h("p", { class: "hint yours-empty st-quiet" }, "Nothing played in this time. Try a longer one above.") : [tops(s), clock(s), tastes(s)]],
+    audiophileSection(s.library),
+    libraryTimelineSection(s.library),
     importCard(s.import), lastfmCard(s.import));
 }
