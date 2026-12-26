@@ -993,3 +993,71 @@ def test_every_problem_can_be_tried_again_at_once(make_client, music):
     answer["by"] = fake
     c.post("/api/inbox/retry-problems")
     assert sorted(g["status"] for g in settle(c)["groups"]) == ["ready", "ready", "skipped"]
+
+
+def test_inbox_files_into_chosen_writable_library_and_rejects_readonly(tmp_path):
+    """Multi-library setup: albums filed from @inbox can target a chosen writable library root,
+    while read-only or unknown libraries are rejected cleanly."""
+    import os
+    from codetta.core.inbox import InboxStore
+
+    music = tmp_path / "music"
+    music.mkdir()
+    writable_ext = tmp_path / "ext_lossless"
+    readonly_ext = tmp_path / "ext_archive"
+    writable_ext.mkdir()
+    readonly_ext.mkdir()
+    os.symlink(writable_ext, music / "Lossless")
+    os.symlink(readonly_ext, music / "Archive")
+
+    inbox_dir = tmp_path / "downloads"
+    album = inbox_dir / "Coda Tester - Fixture Album"
+    album.mkdir(parents=True)
+    engine = MetadataEngine()
+    for n, (src, title) in enumerate([("sample.flac", "Opening"), ("sample.mp3", "Middle"), ("sample.m4a", "Closing")], 1):
+        dest = album / f"0{n}.{src.split('.')[1]}"
+        shutil.copy2(FIXTURES_DIR / src, dest)
+        engine.update_tags(dest, {"title": title, "tracknumber": str(n), "discnumber": None})
+
+    readonly_ext.chmod(0o555)
+    try:
+        app = create_app(Settings(music_dir=music, config_dir=tmp_path / "config", inbox_settle_seconds=0,
+                                  inbox_dir=inbox_dir),
+                         fetch_mb=FakeMB(), fetch_art=lambda url: None)
+        with TestClient(app) as c:
+            c.post("/api/auth/setup", json={"username": "owner", "password": PASSWORD})
+            c.put("/api/connections", json={"enabled": {"musicbrainz": True}})
+
+            initial = c.get("/api/inbox").json()
+            assert initial["settings"]["library"] == ""
+            libs = {item["name"]: item["writable"] for item in initial["libraries"]}
+            assert libs == {"Lossless": True, "Archive": False}
+
+            # Unknown and read-only destination libraries are refused
+            assert c.put("/api/inbox/settings", json={"folder": "@inbox", "library": "Missing"}).status_code == 422
+            assert c.put("/api/inbox/settings", json={"folder": "@inbox", "library": "Archive"}).status_code == 409
+
+            # Saving a writable library persists across restarts
+            saved = c.put("/api/inbox/settings", json={"folder": "@inbox", "library": "Lossless"})
+            assert saved.status_code == 200
+            assert saved.json()["settings"]["library"] == "Lossless"
+            assert InboxStore(tmp_path / "config" / "inbox.json").settings.library == "Lossless"
+
+            # Direct organize preview respects library override and rejects read-only/unknown
+            data = settle(c)
+            g = data["groups"][0]
+            assert g["status"] == "ready"
+            assert c.post("/api/organize/preview", json={"paths": g["paths"], "library": "Missing"}).status_code == 422
+            assert c.post("/api/organize/preview", json={"paths": g["paths"], "library": "Archive"}).status_code == 409
+            prev = c.post("/api/organize/preview", json={"paths": g["paths"], "library": "Lossless"}).json()
+            assert all(m["dst"].startswith("Lossless/") for m in prev["moves"])
+
+            # Filing moves the album into the chosen library root, not the music folder root
+            res = c.post("/api/inbox/accept", json={"key": g["key"]}).json()
+            assert res["status"] == "filed"
+            assert res["moved_to"] == "Lossless/Coda Tester/Fixture Album (2024)"
+            assert (writable_ext / "Coda Tester" / "Fixture Album (2024)" / "01 Opening.flac").exists()
+            assert not (music / "Coda Tester").exists()
+    finally:
+        readonly_ext.chmod(0o755)
+

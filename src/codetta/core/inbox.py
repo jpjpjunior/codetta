@@ -49,6 +49,7 @@ RECEIVING_SECONDS = 600  # one untouched for longer was left behind (the server 
 @dataclass
 class InboxSettings:
     folder: str = ""  # relative to the music folder; "" = not set up
+    library: str = ""  # writable mounted/linked library to file into; "" = music folder root
     auto: bool = False  # file confident matches without asking
     organize: bool = True  # move filed albums into the library with the Organize pattern
     watch: bool = False  # check the inbox every 15 minutes (off: only when you open it)
@@ -151,7 +152,7 @@ class InboxStore:
         s = data.get("settings") if isinstance(data, dict) else None
         if isinstance(s, dict):
             self.settings = InboxSettings(
-                folder=str(s.get("folder") or ""), auto=bool(s.get("auto")),
+                folder=str(s.get("folder") or ""), library=str(s.get("library") or ""), auto=bool(s.get("auto")),
                 organize=s.get("organize") is not False, watch=bool(s.get("watch")),
                 genres=bool(s.get("genres")),
             )
