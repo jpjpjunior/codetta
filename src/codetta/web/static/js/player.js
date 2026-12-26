@@ -8,7 +8,7 @@ import { discInfo, navigate, visibleTracks } from "./browse.js";
 import { artUrlFor, openEditor } from "./editor.js";
 import { artistButton } from "./artists.js";
 import { heartButton } from "./hearts.js";
-import { lineAt, parseLrc, wordAt } from "./lyrics.js";
+import { lineAt, parseLrc, shiftLrc, wordAt } from "./lyrics.js";
 import { coverColour, coverTone } from "./theme.js";
 import { openCoverView } from "./coverview.js";
 import { animate } from "./motion.js";
@@ -19,27 +19,83 @@ import { t as tr } from "./i18n.js";
 /** Is Autoplay on (in this browser)? */
 export const autoplayOn = () => player.autoplay;
 
-// ---- Player: a quick listen, straight from the file -------------------------------------------
+// ---- Player: a quick listen, straight from the file (or transcoded on the fly) ---------------
 //
 // One shared <audio>, streaming /api/stream (the server sends the file as-is
-// and supports seeking). Formats the browser can't decode get no button.
+// and supports seeking, or transcodes on the fly when the browser can't decode
+// the file or Data Saver is on).
 
 const STREAM_TYPES = {
   flac: "audio/flac", mp3: "audio/mpeg", mp2: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", aiff: "audio/aiff",
   ogg: 'audio/ogg; codecs="vorbis"', opus: 'audio/ogg; codecs="opus"', oggflac: 'audio/ogg; codecs="flac"',
 };
+const LOSSLESS_FORMATS = new Set(["flac", "wav", "aiff", "aif", "ape", "wv", "tta", "dsf", "dff", "alac", "oggflac"]);
 const playable = new Map();
-export function canPlay(format) {
+function nativePlayable(format) {
+  if (!format) return false;
   if (!playable.has(format)) {
     const type = STREAM_TYPES[format];
-    playable.set(format, !!type && document.createElement("audio").canPlayType(type) !== "");
+    playable.set(format, !!type && typeof document !== "undefined" && document.createElement("audio").canPlayType(type) !== "");
   }
   return playable.get(format);
+}
+export const transcodeFormats = () => state.status?.transcode_formats || [];
+export function canPlay(format) {
+  return nativePlayable(format) || (!!format && transcodeFormats().length > 0);
+}
+
+const SQ_KEY = "codetta-stream-quality";
+export const STREAM_QUALITIES = { original: "Original", opus128: "Opus 128k", mp3192: "MP3 192k" };
+export function streamQuality() {
+  try {
+    const q = localStorage.getItem(SQ_KEY);
+    return q === "opus128" || q === "mp3192" ? q : "original";
+  } catch { return "original"; }
+}
+function pickTranscodeFormat(preferred) {
+  const avail = transcodeFormats();
+  if (!avail.length) return null;
+  if (preferred && avail.includes(preferred) && nativePlayable(preferred)) return preferred;
+  for (const f of ["opus", "mp3", "aac"]) {
+    if (avail.includes(f) && nativePlayable(f)) return f;
+  }
+  return avail[0];
+}
+/** Returns null for original playback, or {format, maxBitrate} when /api/stream should transcode. */
+export function streamPlan(t, quality = streamQuality()) {
+  if (!t || !transcodeFormats().length) return null;
+  const fmt = (t.format || "").toLowerCase();
+  const kbps = t.bitrate ? Math.round(t.bitrate / 1000) : 0;
+  if (quality === "opus128" || quality === "mp3192") {
+    const want = quality === "opus128" ? "opus" : "mp3";
+    const cap = quality === "opus128" ? 128 : 192;
+    const outFmt = pickTranscodeFormat(want);
+    if (!outFmt) return null;
+    if (nativePlayable(fmt) && !LOSSLESS_FORMATS.has(fmt) && fmt === outFmt && kbps > 0 && kbps <= cap + 8) return null;
+    return { format: outFmt, maxBitrate: cap };
+  }
+  if (nativePlayable(fmt)) return null;
+  const fallback = pickTranscodeFormat("opus");
+  return fallback ? { format: fallback, maxBitrate: 0 } : null;
+}
+export function setStreamQuality(q) {
+  const next = q === "opus128" || q === "mp3192" ? q : "original";
+  if (next === streamQuality()) return;
+  try { localStorage.setItem(SQ_KEY, next); } catch { /* private mode */ }
+  clearTimeout(gap.timer); gap.armed = null;
+  if (player.spare) delete player.spare.dataset.path;
+  if (player.track && player.audio && !player.audio.paused) {
+    reloadAt(player.track, trackTime(player.audio));
+  } else {
+    renderPlayerSheet();
+    npRender(!!(player.audio && !player.audio.paused));
+  }
+  toast(tr("Stream quality: {mode}.", { mode: tr(STREAM_QUALITIES[next]) }));
 }
 
 const player = {
   handoff: null, // the device a waiting song was picked up from (the resume pill shows), or null
-  audio: null, spare: null, resumeAt: 0, wantPlay: null, reloading: 0, path: null, folder: null, folderName: "", track: null, seeking: false, restored: false,
+  audio: null, spare: null, resumeAt: 0, streamOffset: 0, wantPlay: null, reloading: 0, path: null, folder: null, folderName: "", track: null, seeking: false, restored: false,
   queue: [], order: [], pos: -1, // what plays (folder order), the play order (shuffled or not), where we are in it
   shuffle: (() => { try { return localStorage.getItem("codetta-shuffle") === "1"; } catch { return false; } })(),
   // Smart shuffle: your list in random order with songs that fit woven in (picked the way Autoplay picks).
@@ -48,11 +104,15 @@ const player = {
   smartGen: 0, // bumped whenever the queue is rebuilt or smart shuffle goes off: late answers are dropped
   // Autoplay: when the queue runs out, similar songs from the library keep playing (on unless switched off).
   autoplay: (() => { try { return localStorage.getItem("codetta-autoplay") !== "0"; } catch { return true; } })(),
+  // Repeat: off, all (loop the queue), or one (loop the current song).
+  repeat: (() => { try { const r = localStorage.getItem("codetta-repeat"); return r === "all" || r === "one" ? r : "off"; } catch { return "off"; } })(),
   played: [], // paths played this visit, oldest first: Autoplay's seeds, and what it won't repeat
   extending: null, // the Autoplay request on its way
   autoplayGen: 0, // bumped when Autoplay is switched off: an answer for an older generation is dropped
   reported: null, // the path whose play was already counted (once per start)
   because: "", source: "", // what the latest Autoplay songs are like, and who picked them
+  volume: (() => { try { return Math.min(100, Math.max(0, Number(localStorage.getItem("codetta-volume") ?? 100))) / 100; } catch { return 1; } })(),
+  fade: 1, // sleep timer fade multiplier (0..1)
 };
 const shuffled = (list) => { const a = [...list]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
@@ -82,11 +142,14 @@ function playPos(pos) {
 
 async function playNext() {
   if (player.pos + 1 < player.order.length) { playPos(player.pos + 1); return; }
-  if (player.autoplay && await extendQueue()) { playPos(player.pos + 1); return; }
+  if (player.repeat === "all" && player.order.length) { playPos(0); return; }
+  if (player.repeat === "off" && player.autoplay && await extendQueue()) { playPos(player.pos + 1); return; }
   stopPlayer(); // the end of the queue
 }
 
-const canGoOn = () => player.pos + 1 < player.order.length || (player.autoplay && !!player.track);
+const canGoOn = () => player.pos + 1 < player.order.length
+  || (player.repeat === "all" && player.order.length > 0)
+  || (player.repeat === "off" && player.autoplay && !!player.track);
 
 /** Autoplay: add similar songs from the library to the end of the queue. True if any came. */
 function extendQueue() {
@@ -135,7 +198,7 @@ export function setAutoplayMode(m) {
   player.autoplayGen += 1;
   player.extending = null;
   player.order = player.order.filter((qi, k) => k <= player.pos || !player.queue[qi].auto);
-  if (player.autoplay && player.track && player.pos + 1 >= player.order.length) extendQueue();
+  if (player.autoplay && player.repeat === "off" && player.track && player.pos + 1 >= player.order.length) extendQueue();
   queueChanged();
 }
 
@@ -193,7 +256,7 @@ export function setAutoplay(on) {
     player.autoplayGen += 1;
     const keep = player.order.filter((qi, k) => k <= player.pos || !player.queue[qi].auto);
     player.order = keep;
-  } else if (player.track && player.pos + 1 >= player.order.length) {
+  } else if (player.repeat === "off" && player.track && player.pos + 1 >= player.order.length) {
     extendQueue();
   }
   renderPlayerSheet();
@@ -201,11 +264,432 @@ export function setAutoplay(on) {
   toast(on ? "Autoplay is on: similar songs keep playing when the queue ends." : "Autoplay is off: playback stops at the end of the queue.");
 }
 
+/** Current repeat mode: "off", "all" (the whole queue), or "one" (this song). */
+export const repeatMode = () => player.repeat;
+
+export function setRepeat(mode) {
+  const next = mode === "all" || mode === "one" ? mode : "off";
+  if (next === player.repeat) return;
+  player.repeat = next;
+  try { localStorage.setItem("codetta-repeat", next); } catch { /* private mode */ }
+  clearTimeout(gap.timer); gap.armed = null; // re-arm gapless for the new next song (or stop it on Repeat one)
+  if (next === "off" && player.autoplay && player.track && player.pos + 1 >= player.order.length) extendQueue();
+  if (player.track) lockScreen(player.track);
+  renderPlayerSheet();
+  npRender(!!(player.audio && !player.audio.paused));
+  toast(next === "all" ? "Repeat: the whole queue." : next === "one" ? "Repeat: this song." : "Repeat off.");
+}
+
+/** The repeat button goes round: off, repeat queue, repeat one song, off. */
+function nextRepeat() {
+  setRepeat(player.repeat === "off" ? "all" : player.repeat === "all" ? "one" : "off");
+}
+
+// ---- ReplayGain, 10-Band Equalizer & Smart Crossfade (opt-in, per-browser) ---------------------------
+// Uses a single lazy Web Audio graph on the two <audio> elements, created only when ReplayGain, EQ,
+// or Crossfade is enabled so default playback stays untouched (zero CPU when all are off).
+// Reads ReplayGain 2.0 tags (and Opus RFC 7845 R128_* tags, shifted +5 dB from -23 LUFS to match
+// ReplayGain's -18 LUFS reference) and prevents clipping using peak tags.
+
+const RG_KEY = "codetta-replaygain";
+const EQ_PRESET_KEY = "codetta-eq-preset";
+const EQ_GAINS_KEY = "codetta-eq-gains";
+const XF_KEY = "codetta-crossfade";
+
+export const REPLAYGAIN_MODES = { off: "Off", track: "Track", album: "Album" };
+export const EQ_BANDS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+export const EQ_PRESETS = {
+  off: "Off", flat: "Flat", bass: "Bass boost", vocal: "Vocal", acoustic: "Acoustic", latenight: "Late night", custom: "Custom",
+};
+const EQ_CURVES = {
+  off: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  bass: [6, 5, 4, 2, 0, 0, 0, 1, 2, 2],
+  vocal: [-2, -1, 0, 2, 4, 4, 3, 1, 0, -1],
+  acoustic: [2, 2, 1, 0, 1, 1, 2, 3, 3, 2],
+  latenight: [3, 2, 0, -1, 0, 1, 1, 0, -2, -3],
+};
+export const CROSSFADE_OPTIONS = { "0": "Off", "2": "2 s", "4": "4 s", "6": "6 s", "8": "8 s" };
+
+const rg = { mode: null, eqPreset: null, eqGains: null, crossfade: null, ctx: null, eqIn: null, eqFilters: null, nodes: new WeakMap(), broken: false };
+
+export function replayGainMode() {
+  if (rg.mode === null) {
+    try {
+      const m = localStorage.getItem(RG_KEY);
+      rg.mode = m === "track" || m === "album" ? m : "off";
+    } catch { rg.mode = "off"; }
+  }
+  return rg.mode;
+}
+
+function clampDb(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(-12, Math.min(12, Math.round(n * 2) / 2)) : 0;
+}
+
+export function eqPreset() {
+  if (rg.eqPreset === null) {
+    try {
+      const p = localStorage.getItem(EQ_PRESET_KEY);
+      rg.eqPreset = p && EQ_PRESETS[p] ? p : "off";
+    } catch { rg.eqPreset = "off"; }
+  }
+  return rg.eqPreset;
+}
+
+export function eqGains() {
+  const preset = eqPreset();
+  if (preset !== "custom") return [...(EQ_CURVES[preset] || EQ_CURVES.off)];
+  if (rg.eqGains === null) {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(EQ_GAINS_KEY) || "null");
+      rg.eqGains = Array.isArray(parsed) && parsed.length === EQ_BANDS.length ? parsed.map(clampDb) : [...EQ_CURVES.flat];
+    } catch { rg.eqGains = [...EQ_CURVES.flat]; }
+  }
+  return [...rg.eqGains];
+}
+
+export function crossfadeSeconds() {
+  if (rg.crossfade === null) {
+    try {
+      const n = Number(localStorage.getItem(XF_KEY) || "0");
+      rg.crossfade = [0, 2, 4, 6, 8].includes(n) ? n : 0;
+    } catch { rg.crossfade = 0; }
+  }
+  return rg.crossfade;
+}
+
+const audioGraphNeeded = () => replayGainMode() !== "off" || eqPreset() !== "off" || crossfadeSeconds() > 0;
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === RG_KEY || ev.key === EQ_PRESET_KEY || ev.key === EQ_GAINS_KEY || ev.key === XF_KEY || ev.key === null) {
+      rg.mode = null;
+      rg.eqPreset = null;
+      rg.eqGains = null;
+      rg.crossfade = null;
+      syncVolumes();
+      applyEqFilters();
+    }
+  });
+}
+
+function rgTag(tags, key) {
+  if (!tags) return undefined;
+  let v = tags[key];
+  if (v === undefined) {
+    for (const k of Object.keys(tags)) {
+      if (k.toLowerCase() === key) { v = tags[k]; break; }
+    }
+  }
+  return Array.isArray(v) ? v[0] : v;
+}
+
+function parseGainDb(raw) {
+  if (raw == null) return null;
+  const m = String(raw).trim().match(/^([+-]?\d+(?:\.\d+)?)\s*(?:db)?$/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseR128Db(raw) {
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  if (!/^[+-]?\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n / 256 + 5 : null; // Q7.8 dB relative to -23 LUFS -> -18 LUFS
+}
+
+function parsePeak(raw) {
+  if (raw == null) return null;
+  const n = Number(String(raw).trim());
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function replayGainInfo(tags, mode = replayGainMode()) {
+  if (mode === "off" || !tags) return null;
+  const order = mode === "album" ? ["album", "track"] : ["track", "album"];
+  let db = null;
+  let peak = null;
+  for (const kind of order) {
+    db = parseGainDb(rgTag(tags, `replaygain_${kind}_gain`));
+    if (db !== null) {
+      peak = parsePeak(rgTag(tags, `replaygain_${kind}_peak`))
+        ?? parsePeak(rgTag(tags, `replaygain_${kind === "album" ? "track" : "album"}_peak`));
+      break;
+    }
+    db = parseR128Db(rgTag(tags, `r128_${kind}_gain`));
+    if (db !== null) break;
+  }
+  if (db === null) return null;
+  const clamped = Math.max(-24, Math.min(12, db));
+  let factor = Math.pow(10, clamped / 20);
+  if (peak && factor * peak > 1) factor = 1 / peak; // anti-clipping
+  if (!Number.isFinite(factor) || factor <= 0) return null;
+  return { db: 20 * Math.log10(factor), factor };
+}
+
+/** Linear gain multiplier for a track's tags under ``mode`` ("off", "track", or "album"). */
+export function replayGainFactor(tags, mode = replayGainMode()) {
+  return replayGainInfo(tags, mode)?.factor ?? 1;
+}
+
+const outputVolume = () => Math.max(0, Math.min(1, player.volume * player.fade));
+
+function setAudioParam(param, value) {
+  if (!rg.ctx || !param) return;
+  try { param.cancelScheduledValues(0); } catch { /* ignore */ }
+  param.value = value;
+  try { param.setValueAtTime(value, rg.ctx.currentTime); } catch { /* ignore */ }
+}
+
+function setNodeGain(gain, value) {
+  setAudioParam(gain?.gain, value);
+}
+
+/** Lazily create the shared AudioContext + 10-band EQ bus when any Web Audio feature is enabled. */
+function ensureAudioGraph() {
+  if (rg.broken) return false;
+  if (rg.ctx) return true;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) { rg.broken = true; return false; }
+    rg.ctx = new Ctx();
+    rg.eqIn = rg.ctx.createGain();
+    rg.eqFilters = EQ_BANDS.map((freq, i) => {
+      const f = rg.ctx.createBiquadFilter();
+      f.type = i === 0 ? "lowshelf" : i === EQ_BANDS.length - 1 ? "highshelf" : "peaking";
+      f.frequency.value = freq;
+      if (f.type === "peaking") f.Q.value = 1.4;
+      f.gain.value = 0;
+      return f;
+    });
+    let prev = rg.eqIn;
+    for (const f of rg.eqFilters) { prev.connect(f); prev = f; }
+    prev.connect(rg.ctx.destination);
+    applyEqFilters();
+    return true;
+  } catch {
+    rg.broken = true;
+    return false;
+  }
+}
+
+function ensureAudioNode(a) {
+  if (!a || !ensureAudioGraph()) return null;
+  let entry = rg.nodes.get(a);
+  if (!entry) {
+    try {
+      const src = rg.ctx.createMediaElementSource(a);
+      const gain = rg.ctx.createGain();
+      src.connect(gain);
+      gain.connect(rg.eqIn);
+      entry = { src, gain };
+      rg.nodes.set(a, entry);
+    } catch {
+      rg.broken = true;
+      return null;
+    }
+  }
+  return entry;
+}
+
+function applyEqFilters() {
+  if (!rg.eqFilters || !rg.ctx) return;
+  const gains = eqPreset() === "off" ? EQ_CURVES.off : eqGains();
+  for (let i = 0; i < rg.eqFilters.length; i++) {
+    setAudioParam(rg.eqFilters[i].gain, gains[i] || 0);
+  }
+}
+
+/** Apply ReplayGain, EQ routing, and volume/sleep fade to an <audio> element.
+ *  Does not create an AudioContext while ReplayGain, EQ, and Crossfade are all off. */
+function applyReplayGain(a, track) {
+  if (!a) return;
+  const mode = replayGainMode();
+  const vol = outputVolume();
+  if (!audioGraphNeeded()) {
+    const entry = rg.nodes.get(a);
+    if (entry && rg.ctx) {
+      a.volume = 1;
+      setNodeGain(entry.gain, vol);
+      if (rg.ctx.state === "suspended") rg.ctx.resume().catch(() => {});
+    } else {
+      a.volume = vol;
+    }
+    return;
+  }
+  const entry = ensureAudioNode(a);
+  if (!entry) { a.volume = vol; return; }
+  a.volume = 1; // keep HTMLMediaElement at unity once routed through GainNode (Firefox/Safari ignore a.volume; Chrome would double-apply it)
+  setNodeGain(entry.gain, vol * replayGainFactor(track?.tags, mode));
+  applyEqFilters();
+  if (rg.ctx.state === "suspended") rg.ctx.resume().catch(() => {});
+}
+
+function syncVolumes() {
+  if (player.audio) applyReplayGain(player.audio, player.track);
+  if (player.spare && gap.fading !== player.spare) {
+    const nextTrack = player.spare.dataset.path ? nextUp() : null;
+    const t = nextTrack && nextTrack.path === player.spare.dataset.path ? nextTrack : null;
+    if (t || rg.nodes.has(player.spare)) applyReplayGain(player.spare, t);
+    else player.spare.volume = outputVolume();
+  }
+}
+
+export function setReplayGainMode(mode) {
+  const next = mode === "track" || mode === "album" ? mode : "off";
+  if (next === replayGainMode()) return;
+  rg.mode = next;
+  try { localStorage.setItem(RG_KEY, next); } catch { /* private mode */ }
+  syncVolumes();
+  if (next === "off") {
+    toast("Volume leveling off.");
+  } else if (player.track) {
+    const info = replayGainInfo(player.track.tags, next);
+    if (info) {
+      const db = `${info.db >= 0 ? "+" : ""}${info.db.toFixed(1)}`;
+      toast(tr("Volume leveling: {mode} ({db} dB).", { mode: tr(REPLAYGAIN_MODES[next]), db }));
+    } else {
+      toast(tr("Volume leveling: {mode} (no ReplayGain tag on this song).", { mode: tr(REPLAYGAIN_MODES[next]) }));
+    }
+  } else {
+    toast(tr("Volume leveling: {mode}.", { mode: tr(REPLAYGAIN_MODES[next]) }));
+  }
+}
+
+export function setEqPreset(preset) {
+  const next = EQ_PRESETS[preset] ? preset : "off";
+  const prev = eqPreset();
+  rg.eqPreset = next;
+  if (next === "custom" && rg.eqGains === null) {
+    rg.eqGains = [...(EQ_CURVES[prev] || EQ_CURVES.flat)];
+    try { localStorage.setItem(EQ_GAINS_KEY, JSON.stringify(rg.eqGains)); } catch { /* private mode */ }
+  }
+  try { localStorage.setItem(EQ_PRESET_KEY, next); } catch { /* private mode */ }
+  syncVolumes();
+  applyEqFilters();
+  if (next !== prev) toast(next === "off" ? "Equalizer off." : tr("Equalizer: {preset}.", { preset: tr(EQ_PRESETS[next]) }));
+}
+
+export function setEqBand(index, db) {
+  if (index < 0 || index >= EQ_BANDS.length) return;
+  const gains = eqGains();
+  gains[index] = clampDb(db);
+  rg.eqPreset = "custom";
+  rg.eqGains = gains;
+  try {
+    localStorage.setItem(EQ_PRESET_KEY, "custom");
+    localStorage.setItem(EQ_GAINS_KEY, JSON.stringify(gains));
+  } catch { /* private mode */ }
+  syncVolumes();
+  applyEqFilters();
+}
+
+export function resetEq() {
+  rg.eqGains = [...EQ_CURVES.flat];
+  rg.eqPreset = "flat";
+  try {
+    localStorage.setItem(EQ_PRESET_KEY, "flat");
+    localStorage.setItem(EQ_GAINS_KEY, JSON.stringify(rg.eqGains));
+  } catch { /* private mode */ }
+  syncVolumes();
+  applyEqFilters();
+  toast("Equalizer reset to Flat.");
+}
+
+export function setCrossfadeSeconds(secs) {
+  const n = [0, 2, 4, 6, 8].includes(Number(secs)) ? Number(secs) : 0;
+  if (n === crossfadeSeconds()) return;
+  rg.crossfade = n;
+  try { localStorage.setItem(XF_KEY, String(n)); } catch { /* private mode */ }
+  clearTimeout(gap.timer); gap.armed = null;
+  syncVolumes();
+  toast(n ? tr("Smart crossfade: {s} s.", { s: n }) : "Smart crossfade off.");
+}
+
+function parseTrackNum(t) {
+  const raw = first(t, "tracknumber");
+  if (!raw) return null;
+  const m = String(raw).match(/^(\d+)/);
+  return m ? Number(m[1]) : null;
+}
+
+function parseDiscNum(t) {
+  const raw = first(t, "discnumber");
+  if (!raw) return 1;
+  const m = String(raw).match(/^(\d+)/);
+  return m ? Number(m[1]) : 1;
+}
+
+/** Plexamp-style smart crossfade: crossfade across shuffle/playlists/mixes, but keep consecutive
+ *  tracks of the same album untouched so live and gapless albums play seamlessly. */
+export function shouldCrossfade(cur, next, {
+  seconds = crossfadeSeconds(),
+  shuffle = player.shuffle,
+  repeat = player.repeat,
+  handheld = HANDHELD,
+  endOfSong = sleep.endOfSong,
+} = {}) {
+  if (!seconds || seconds <= 0 || handheld || endOfSong || repeat === "one" || !cur || !next) return false;
+  if (cur.path === next.path) return false;
+  if (cur.duration && cur.duration < seconds * 2.5) return false;
+  const curFolder = trackFolder(cur), nextFolder = trackFolder(next);
+  const curAlbum = first(cur, "album"), nextAlbum = first(next, "album");
+  const sameAlbum = (curFolder !== null && curFolder === nextFolder && curFolder !== "")
+    || (!!curAlbum && curAlbum.toLowerCase() === (nextAlbum || "").toLowerCase());
+  if (sameAlbum) {
+    if (!shuffle) return false;
+    const n1 = parseTrackNum(cur), n2 = parseTrackNum(next);
+    if (n1 !== null && n2 !== null && parseDiscNum(cur) === parseDiscNum(next) && n2 === n1 + 1) return false;
+  }
+  return true;
+}
+
+function crossfadePair(oldEl, newEl, oldTrack, newTrack, seconds) {
+  const oldNode = ensureAudioNode(oldEl);
+  const newNode = ensureAudioNode(newEl);
+  if (!oldNode || !newNode || !rg.ctx) return false;
+  oldEl.volume = 1;
+  newEl.volume = 1;
+  const now = rg.ctx.currentTime;
+  const vol = outputVolume();
+  const mode = replayGainMode();
+  const fromGain = vol * replayGainFactor(oldTrack?.tags, mode);
+  const toGain = vol * replayGainFactor(newTrack?.tags, mode);
+  const steps = 32;
+  const fadeOut = new Float32Array(steps);
+  const fadeIn = new Float32Array(steps);
+  for (let i = 0; i < steps; i++) {
+    const p = i / (steps - 1);
+    fadeOut[i] = Math.cos(p * Math.PI * 0.5) * fromGain;
+    fadeIn[i] = Math.sin(p * Math.PI * 0.5) * toGain;
+  }
+  try {
+    oldNode.gain.gain.cancelScheduledValues(now);
+    oldNode.gain.gain.setValueCurveAtTime(fadeOut, now, seconds);
+    newNode.gain.gain.cancelScheduledValues(now);
+    newNode.gain.gain.setValueCurveAtTime(fadeIn, now, seconds);
+  } catch {
+    oldNode.gain.gain.cancelScheduledValues(now);
+    oldNode.gain.gain.setValueAtTime(fromGain, now);
+    oldNode.gain.gain.linearRampToValueAtTime(0, now + seconds);
+    newNode.gain.gain.cancelScheduledValues(now);
+    newNode.gain.gain.setValueAtTime(0, now);
+    newNode.gain.gain.linearRampToValueAtTime(toGain, now + seconds);
+  }
+  if (rg.ctx.state === "suspended") rg.ctx.resume().catch(() => {});
+  return true;
+}
+
 function playPrev() {
   const a = player.audio;
-  if (a && a.currentTime > 3) { a.currentTime = 0; return; } // like every player: first back to the start
+  if (a && trackTime(a) > 3) { seekTo(0); return; } // like every player: first back to the start
   if (player.pos > 0) playPos(player.pos - 1);
-  else if (a) a.currentTime = 0;
+  else if (player.repeat === "all" && player.order.length > 1) playPos(player.order.length - 1);
+  else if (a) seekTo(0);
 }
 
 /** The shuffle button goes round: off, shuffle, smart shuffle, off. */
@@ -306,10 +790,27 @@ function makeAudio() {
     if (nudge && !player.resumeAt) { try { a.currentTime = a.currentTime; } catch { /* plays on as it is */ } } // eslint-disable-line no-self-assign
   });
   // Only ever one of the two is heard: a spare that starts sounding outside a hand-over is stopped.
-  a.addEventListener("playing", () => { if (a !== player.audio && gap.handing !== a) a.pause(); });
-  on("ended", () => (sleep.endOfSong ? stopAtSongEnd() : playNext()));
+  a.addEventListener("playing", () => { if (a !== player.audio && gap.handing !== a && gap.fading !== a) a.pause(); });
+  on("ended", () => {
+    if (sleep.endOfSong) { stopAtSongEnd(); return; }
+    if (player.repeat === "one" && player.track) {
+      player.reported = null; // another full listen counts as another play
+      if (streamPlan(player.track)) {
+        player.streamOffset = 0;
+        a.src = streamUrl(player.track, 0);
+        applyReplayGain(a, player.track);
+      } else {
+        a.currentTime = 0;
+      }
+      a.play().catch(() => {});
+      syncPlayer();
+      return;
+    }
+    playNext();
+  });
   on("timeupdate", sleepTick); // the sleep timer keeps time while the page is asleep too
   on("error", songFailed);
+  on("play", () => { if (rg.ctx?.state === "suspended") rg.ctx.resume().catch(() => {}); });
   on("playing", () => { trouble.tries = 0; trouble.skipped = 0; trouble.at = 0; }); // it's sounding: whatever went wrong is over
   // Told to play but no sound coming (no error either: a dropped connection, a phone that let go of the
   // download): the watchdog notices and starts it again where it was.
@@ -363,14 +864,62 @@ function playerAudio() {
   return player.audio;
 }
 
-const streamUrl = (t) => `/api/stream?path=${encodeURIComponent(t.path)}`;
+function streamUrl(t, offset = 0) {
+  let url = `/api/stream?path=${encodeURIComponent(t.path)}`;
+  const plan = streamPlan(t);
+  if (plan) {
+    url += `&format=${encodeURIComponent(plan.format)}`;
+    if (plan.maxBitrate > 0) url += `&max_bitrate=${plan.maxBitrate}`;
+    if (offset > 0.5) url += `&offset=${offset.toFixed(2)}`;
+  }
+  return url;
+}
 
-// ---- No gap between songs ------------------------------------------------------------------------------
+/** Display facts for the active stream (transcoded target when active, else the original file). */
+function streamFacts(t) {
+  if (!t) return [];
+  const plan = streamPlan(t);
+  if (plan) return [plan.format.toUpperCase(), plan.maxBitrate ? `${plan.maxBitrate} kbps` : ""].filter(Boolean);
+  return [(t.format || "").toUpperCase(), t.bitrate ? `${Math.round(t.bitrate / 1000)} kbps` : ""].filter(Boolean);
+}
+
+/** Real duration in seconds: falls back to the file's indexed duration when streaming a live transcode. */
+function trackDuration(a, t = player.track) {
+  if (a && Number.isFinite(a.duration) && a.duration > 0) return a.duration;
+  return Number(t?.duration) || 0;
+}
+
+/** Current playback position in seconds, accounting for any server-side transcode offset. */
+function trackTime(a = player.audio) {
+  return (player.streamOffset || 0) + (a?.currentTime || 0);
+}
+
+/** Seek within the active track (native Range seek, or server-side offset reload when transcoded). */
+function seekTo(secs) {
+  const a = player.audio, t = player.track;
+  if (!a || !t) return;
+  const d = trackDuration(a, t);
+  const clamped = Math.max(0, d ? Math.min(d, secs) : secs);
+  if (streamPlan(t)) {
+    const playing = !a.paused;
+    player.streamOffset = clamped;
+    a.src = streamUrl(t, clamped);
+    applyReplayGain(a, t);
+    if (playing) a.play().catch(() => {});
+    npProgress();
+    return;
+  }
+  try { a.currentTime = clamped; } catch { /* ignore */ }
+}
+
+// ---- No gap between songs (and Plexamp-style Smart Crossfade) ------------------------------------------
 // A few seconds into a song, the spare player starts loading the one after it, so it's ready before
 // it's needed. As the song reaches its last moment the spare starts, and the two change places: no
 // wait for the network, and no pause while the browser opens the next file. Albums that run on from
 // song to song (live sets, mixes, classical) stay in one piece. It's as tight as a browser's own
 // players allow (a few hundredths of a second), not exact to the sample.
+// When Smart Crossfade is enabled, shuffle/playlists/mixes use an equal-power crossfade while
+// consecutive tracks of the same album still stay untouched and gapless.
 // A browser that won't let a second player start by itself (it says so once) keeps the usual way:
 // the same player loads the next song when this one ends.
 // Phones and tablets always keep the usual way. With the screen locked an iPhone won't start a second
@@ -378,16 +927,17 @@ const streamUrl = (t) => `/api/stream?path=${encodeURIComponent(t.path)}`;
 // screen on, the second player takes a moment to be heard there, so there was a pause either way.
 // Android in the background is untried, and stopping music is worse than a short gap.
 
-const HANDHELD = /iPhone|iPad|iPod|Android/.test(navigator.userAgent)
-  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // an iPad calling itself a Mac
+const HANDHELD = typeof navigator !== "undefined" && (/iPhone|iPad|iPod|Android/.test(navigator.userAgent)
+  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)); // an iPad calling itself a Mac
 
 const LEAD = 0.04; // seconds before the end to start the next one: about what a loaded player takes to be heard
-const gap = { timer: 0, armed: null, off: HANDHELD, handing: null }; // handing: the spare, while it's being started
+const gap = { timer: 0, armed: null, off: HANDHELD, handing: null, fading: null, fadeTimer: 0 }; // handing: spare while starting; fading: old while crossfading out
 /** When this song ends, in seconds. A browser sometimes only estimates a file's length (MP3s without a
  *  length table) and can fall short; the length read from the file itself counts when the browser's
  *  is clearly under it, so the next song never starts over the end of this one. */
 function songEnd(a) {
   const known = Number(player.track?.duration) || 0;
+  if (!Number.isFinite(a.duration) || !a.duration) return known;
   return known - a.duration > 1 ? known : a.duration;
 }
 
@@ -410,14 +960,23 @@ function coversAhead(t) {
   for (const size of [THUMB, BIG]) { const img = new Image(); img.decoding = "async"; img.src = artUrlFor(t, size); }
 }
 
-const nextUp = () => (player.pos + 1 < player.order.length ? player.queue[player.order[player.pos + 1]] : null);
+const nextUp = () => {
+  if (player.repeat === "one") return null;
+  if (player.pos + 1 < player.order.length) return player.queue[player.order[player.pos + 1]];
+  if (player.repeat === "all" && player.order.length > 1) return player.queue[player.order[0]];
+  return null;
+};
 
 function gaplessTick() {
   const a = player.audio, s = player.spare, next = nextUp();
-  if (!a || !s || gap.off || player.restored || sleep.endOfSong || !next || !Number.isFinite(a.duration) || !a.duration) return;
-  const left = (songEnd(a) - a.currentTime) / (a.playbackRate || 1);
+  const end = a ? songEnd(a) : 0;
+  if (!a || !s || gap.off || player.restored || sleep.endOfSong || !next || !end) return;
+  const cf = shouldCrossfade(player.track, next) ? crossfadeSeconds() : 0;
+  const lead = cf > 0 ? cf : LEAD;
+  const left = (end - trackTime(a)) / (a.playbackRate || 1);
   if (s.dataset.path !== next.path) { // what's next changed (or nothing's loaded yet): load it, once this song is under way
-    if (a.currentTime < 5 && left > 15) return;
+    if (gap.fading === s) return; // let the previous track finish fading out before reusing the spare
+    if (trackTime(a) < 5 && left > Math.max(15, cf + 10)) return;
     clearTimeout(gap.timer); gap.armed = null;
     s.dataset.path = next.path;
     s.preload = "auto";
@@ -426,44 +985,52 @@ function gaplessTick() {
     coversAhead(next);
     return;
   }
-  if (left > 1.5) { if (gap.armed) { clearTimeout(gap.timer); gap.armed = null; } return; } // not the end (or you went back)
+  if (left > lead + 1.5) { if (gap.armed) { clearTimeout(gap.timer); gap.armed = null; } return; } // not the end (or you went back)
   if (gap.armed === next.path || a.paused || s.readyState < 3) return;
   gap.armed = next.path;
-  gap.timer = setTimeout(() => handOver(next), Math.max(0, (left - LEAD) * 1000));
+  gap.timer = setTimeout(() => handOver(next, cf), Math.max(0, (left - lead) * 1000));
 }
 
-function handOver(next) {
-  const a = player.audio, s = player.spare, from = player.path;
+function handOver(next, cf = 0) {
+  const a = player.audio, s = player.spare, from = player.path, curTrack = player.track;
   if (gap.armed !== next.path || !a || a.paused || sleep.endOfSong || nextUp() !== next || s.dataset.path !== next.path) { gap.armed = null; return; }
-  const left = (songEnd(a) - a.currentTime) / (a.playbackRate || 1);
-  if (left > 1.5) { gap.armed = null; return; }
-  if (left > LEAD + 0.012) { gap.timer = setTimeout(() => handOver(next), (left - LEAD) * 1000); return; } // woke early: wait out the rest
-  s.volume = a.volume;
+  const lead = cf > 0 ? cf : LEAD;
+  const left = (songEnd(a) - trackTime(a)) / (a.playbackRate || 1);
+  if (left > lead + 1.5) { gap.armed = null; return; }
+  if (left > lead + 0.012) { gap.timer = setTimeout(() => handOver(next, cf), (left - lead) * 1000); return; } // woke early: wait out the rest
+  const didCrossfade = cf > 0 && crossfadePair(a, s, curTrack, next, cf);
+  if (!didCrossfade) applyReplayGain(s, next);
   gap.handing = s;
   s.play().then(() => {
     gap.handing = null;
     // Meanwhile the song may have ended and moved on the usual way, or you skipped: then this start wasn't needed.
     if (player.audio !== a || player.path !== from || nextUp() !== next) { if (player.audio !== s) s.pause(); return; }
-    takeOver(next, from);
+    takeOver(next, from, didCrossfade ? cf : 0);
   }).catch((err) => {
     gap.handing = null; gap.armed = null;
+    if (didCrossfade) applyReplayGain(a, curTrack);
     if (err?.name !== "AbortError") gap.off = true; // not allowed here: the usual way from now on (a start cut short by a skip isn't that)
   });
 }
 
-/** The spare is playing the next song: it becomes the player, and the old one plays out its last moment. */
-function takeOver(t, from) {
+/** The spare is playing the next song: it becomes the player, and the old one plays out its last moment (or crossfades out). */
+function takeOver(t, from, cf = 0) {
   const old = player.audio;
   player.audio = player.spare;
   player.spare = old;
   gap.armed = null;
-  player.pos += 1;
+  player.pos = player.pos + 1 < player.order.length ? player.pos + 1 : 0;
   nowPlaying(t);
-  // The old one has a moment left to play out. Then it's silenced whatever it thinks: if its clock and
-  // its sound had drifted apart, it could otherwise carry on under the new song.
-  const free = () => { if (player.spare === old && old.dataset.path === from) { old.pause(); delete old.dataset.path; old.removeAttribute("src"); old.load(); } };
+  // The old one has a moment left to play out (or cf seconds when crossfading). Then it's silenced
+  // whatever it thinks: if its clock and its sound had drifted apart, it could otherwise carry on.
+  clearTimeout(gap.fadeTimer);
+  gap.fading = cf > 0 ? old : null;
+  const free = () => {
+    if (gap.fading === old) gap.fading = null;
+    if (player.spare === old && old.dataset.path === from) { old.pause(); delete old.dataset.path; old.removeAttribute("src"); old.load(); }
+  };
   old.addEventListener("ended", free, { once: true });
-  setTimeout(free, 400);
+  gap.fadeTimer = setTimeout(free, cf > 0 ? Math.round(cf * 1000) + 150 : 400);
   saveQueue();
   syncPlayer();
 }
@@ -475,7 +1042,7 @@ function takeOver(t, from) {
 // up again in the morning. (An iPhone doesn't let a page change the volume: there it just pauses.)
 
 const SLEEP_FADE = 10; // seconds the music takes to fade out
-const sleep = { until: 0, endOfSong: false, timer: 0, base: null };
+const sleep = { until: 0, endOfSong: false, timer: 0 };
 const sleepOn = () => sleep.endOfSong || sleep.until > 0;
 
 function sleepLeft() {
@@ -499,9 +1066,9 @@ export function setSleepTimer(minutes) {
 }
 
 function restoreVolume() {
-  if (sleep.base == null) return;
-  for (const a of [player.audio, player.spare]) if (a) a.volume = sleep.base;
-  sleep.base = null;
+  if (player.fade === 1) return;
+  player.fade = 1;
+  syncVolumes();
 }
 
 function sleepTick() {
@@ -517,8 +1084,8 @@ function sleepTick() {
     return;
   }
   if (left <= SLEEP_FADE && a && !a.paused) {
-    if (sleep.base == null) sleep.base = a.volume;
-    a.volume = Math.max(0, sleep.base * (left / SLEEP_FADE));
+    player.fade = Math.max(0, left / SLEEP_FADE);
+    syncVolumes();
   }
   showSleep();
 }
@@ -527,8 +1094,11 @@ function sleepTick() {
 function stopAtSongEnd() {
   sleep.endOfSong = false;
   showSleep();
-  if (player.pos + 1 < player.order.length) {
-    player.pos += 1;
+  const nextPos = player.repeat === "one" ? -1
+    : player.pos + 1 < player.order.length ? player.pos + 1
+      : player.repeat === "all" && player.order.length > 1 ? 0 : -1;
+  if (nextPos >= 0) {
+    player.pos = nextPos;
     const t = player.queue[player.order[player.pos]];
     const a = player.audio;
     a.dataset.path = t.path;
@@ -571,8 +1141,9 @@ const sleepButton = (cls) => {
 /** Count a play once it's really been listened to (half the song, or 4 minutes), as scrobblers do. */
 function reportPlay() {
   const a = player.audio;
-  if (!a || !player.path || player.reported === player.path || !a.duration) return;
-  if (a.currentTime >= Math.min(a.duration / 2, 240)) {
+  const d = trackDuration(a);
+  if (!a || !player.path || player.reported === player.path || !d) return;
+  if (trackTime(a) >= Math.min(d / 2, 240)) {
     player.reported = player.path;
     api("POST", "/api/played", { path: player.path }).catch(() => { /* a missed count isn't worth a message */ });
   }
@@ -648,23 +1219,27 @@ export async function togglePlay(t, from = null) {
 /** ``t`` is the song playing now: the rows, the lock screen, lyrics and Autoplay follow from here. */
 function nowPlaying(t) {
   player.resumeAt = 0;
+  player.streamOffset = 0;
   player.path = t.path;
   player.track = t;
   player.reported = null;
   if (player.played.at(-1) !== t.path) player.played.push(t.path);
   if (player.played.length > 2000) player.played.splice(0, player.played.length - 2000);
   lyr.path = null; // fetched again for the new track when shown
+  lyr.offset = 0;
   player.restored = false;
   lockScreen(t);
-  if (player.autoplay && player.pos + 1 >= player.order.length) extendQueue(); // ready before this one ends
+  if (player.autoplay && player.repeat === "off" && player.pos + 1 >= player.order.length) extendQueue(); // ready before this one ends
 }
 
 async function startTrack(t) {
   const a = playerAudio();
   clearTimeout(gap.timer); gap.armed = null;
-  if (player.spare && !player.spare.paused) player.spare.pause(); // a hand-over that was just starting
+  clearTimeout(gap.fadeTimer); gap.fading = null;
+  if (player.spare && !player.spare.paused) player.spare.pause(); // a hand-over or crossfade that was running
   a.dataset.path = t.path;
   a.src = streamUrl(t);
+  applyReplayGain(a, t);
   nowPlaying(t);
   clearTimeout(trouble.timer);
   try {
@@ -691,9 +1266,17 @@ function reloadAt(t, at) {
   if (!a || player.track !== t) return;
   player.reloading = Date.now() + 1500; // the pause the new src brings isn't yours
   a.dataset.path = t.path;
-  a.src = streamUrl(t) + (at > 1 ? `#t=${Math.floor(at)}` : "");
-  player.resumeAt = at > 1 ? at : 0;
-  if (at > 1) a.addEventListener("loadedmetadata", () => { try { a.currentTime = at; } catch { /* from the top */ } }, { once: true });
+  if (streamPlan(t)) {
+    player.streamOffset = at > 1 ? at : 0;
+    a.src = streamUrl(t, player.streamOffset);
+    player.resumeAt = 0;
+  } else {
+    player.streamOffset = 0;
+    a.src = streamUrl(t) + (at > 1 ? `#t=${Math.floor(at)}` : "");
+    player.resumeAt = at > 1 ? at : 0;
+    if (at > 1) a.addEventListener("loadedmetadata", () => { try { a.currentTime = at; } catch { /* from the top */ } }, { once: true });
+  }
+  applyReplayGain(a, t);
   if (player.wantPlay === false) { syncPlayer(); return; } // paused since it went wrong: ready where it was, not playing
   a.play().catch(() => { /* still not loading: the "error" event comes back here; not allowed: paused for a tap */ }).finally(syncPlayer);
 }
@@ -702,7 +1285,7 @@ async function songFailed() {
   const a = player.audio, t = player.track;
   if (!a?.error || !t || !player.path) return; // an old song's failure arriving late
   const code = a.error.code; // 2: the connection, 3: the file's contents, 4: can't open it (or couldn't fetch it)
-  trouble.at = Math.max(trouble.at && player.path === trouble.path ? trouble.at : 0, a.currentTime || player.resumeAt || 0);
+  trouble.at = Math.max(trouble.at && player.path === trouble.path ? trouble.at : 0, trackTime(a) || player.resumeAt || 0);
   trouble.path = t.path;
   clearTimeout(trouble.timer);
   let reach = "down";
@@ -738,7 +1321,7 @@ async function songFailed() {
 // - after a long one (two minutes), or when the app was put away while paused, load the song again
 //   at its place: a fresh start for the phone's player, which costs a moment and can't come back silent.
 // Other browsers just play.
-const WEBKIT = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg\//.test(navigator.userAgent);
+const WEBKIT = typeof navigator !== "undefined" && /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg\//.test(navigator.userAgent);
 const pause = { at: 0, slept: false, nudge: false }; // when it was paused; whether the app was put away meanwhile
 const LONG_PAUSE = 2 * 60 * 1000, SHORT_PAUSE = 3000;
 
@@ -748,22 +1331,23 @@ function resumePlaying() {
   if (!a || !player.track) return;
   if (a.error || !a.getAttribute("src")) { trouble.tries = 0; reloadAt(player.track, trouble.path === player.path ? trouble.at : 0); return; }
   const idle = pause.at ? Date.now() - pause.at : 0;
-  if (WEBKIT && !player.restored && a.currentTime > 1 && (pause.slept || idle > LONG_PAUSE)) { reloadAt(player.track, a.currentTime); return; }
+  if (WEBKIT && !player.restored && trackTime(a) > 1 && (pause.slept || idle > LONG_PAUSE)) { reloadAt(player.track, trackTime(a)); return; }
   pause.nudge = WEBKIT && idle > SHORT_PAUSE;
+  applyReplayGain(a, player.track);
   a.play().catch(() => {});
 }
 
 /** The lock screen and headphone controls for the song that's loaded. */
 function lockScreen(t) {
   const a = player.audio;
-  if ("mediaSession" in navigator) {
+  if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: first(t, "title") || t.name, artist: (t.tags.artist || []).join(", "), album: first(t, "album"),
       artwork: t.art ? [{ src: artUrlFor(t, 512), sizes: "512x512" }] : [],
     });
     navigator.mediaSession.setActionHandler("play", resumePlaying);
     navigator.mediaSession.setActionHandler("pause", () => a.pause());
-    navigator.mediaSession.setActionHandler("seekto", (d) => { if (d.seekTime != null) a.currentTime = d.seekTime; });
+    navigator.mediaSession.setActionHandler("seekto", (d) => { if (d.seekTime != null) seekTo(d.seekTime); });
     try {
       navigator.mediaSession.setActionHandler("nexttrack", canGoOn() ? playNext : null);
       navigator.mediaSession.setActionHandler("previoustrack", playPrev);
@@ -803,7 +1387,7 @@ function saveQueue(now = false) {
     const start = Math.max(0, player.pos - 100); // up to a thousand songs, from a little before the one playing
     const order = player.order.slice(start, start + 1000);
     api("PUT", "/api/queue", { paths: order.map((qi) => player.queue[qi].path), current: player.pos - start,
-      position: Math.floor(player.audio?.currentTime || 0), device: deviceName(),
+      position: Math.floor(trackTime(player.audio)), device: deviceName(),
       playing: !!player.audio && !player.audio.paused })
       .then((d) => {
         try {
@@ -839,18 +1423,25 @@ export async function resumeQueue() {
   const t = tracks[at];
   if (!t) return;
   const position = t === wanted ? d.position : 0;
-  if (player.restored && player.path === t.path && Math.abs((player.audio?.currentTime || 0) - position) < 2) return; // already showing it
+  if (player.restored && player.path === t.path && Math.abs(trackTime(player.audio) - position) < 2) return; // already showing it
   const a = playerAudio();
   player.queue = tracks; player.order = tracks.map((_, i) => i); player.pos = at;
   player.track = t; player.path = t.path; player.reported = null; player.played = [t.path]; player.restored = true;
-  lyr.path = null;
+  lyr.path = null; lyr.offset = 0;
   a.preload = "metadata";
   a.dataset.path = t.path;
   // The place is part of the address ("#t=" starts the file there), set again once the file's length is
   // known, and once more as the sound starts (resumeSeek): each alone has failed on some browser.
-  a.src = streamUrl(t) + (position > 0 ? `#t=${position}` : "");
-  player.resumeAt = position > 0 ? position : 0;
-  if (position > 0) a.addEventListener("loadedmetadata", () => { try { a.currentTime = position; } catch { /* starts from the top */ } }, { once: true });
+  if (streamPlan(t)) {
+    player.streamOffset = position > 0 ? position : 0;
+    a.src = streamUrl(t, player.streamOffset);
+    player.resumeAt = 0;
+  } else {
+    player.streamOffset = 0;
+    a.src = streamUrl(t) + (position > 0 ? `#t=${position}` : "");
+    player.resumeAt = position > 0 ? position : 0;
+    if (position > 0) a.addEventListener("loadedmetadata", () => { try { a.currentTime = position; } catch { /* starts from the top */ } }, { once: true });
+  }
   lockScreen(t);
   syncPlayer();
   renderPlayerSheet();
@@ -871,22 +1462,25 @@ function resumeSeek() {
   else if (WEBKIT) { try { a.currentTime = now; } catch { /* plays from where it is */ } }
 }
 
-document.addEventListener("visibilitychange", () => {
-  if ($("#app")?.hidden !== false) return; // not signed in yet
-  // Going to the background: only a device that's playing saves (a paused one saved when it paused, and
-  // saving again later would put its old place over what another device has played since).
-  if (document.hidden) {
-    if (player.audio?.paused && pause.at) pause.slept = true; // put away while paused: the phone may let the sound go
-    if (player.track && !player.restored && player.audio && !player.audio.paused) saveQueue(true);
-    return;
-  }
-  // Coming back with nothing playing here: see whether there's something newer to pick up.
-  if (player.audio?.paused !== false) resumeQueue();
-});
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if ($("#app")?.hidden !== false) return; // not signed in yet
+    // Going to the background: only a device that's playing saves (a paused one saved when it paused, and
+    // saving again later would put its old place over what another device has played since).
+    if (document.hidden) {
+      if (player.audio?.paused && pause.at) pause.slept = true; // put away while paused: the phone may let the sound go
+      if (player.track && !player.restored && player.audio && !player.audio.paused) saveQueue(true);
+      return;
+    }
+    // Coming back with nothing playing here: see whether there's something newer to pick up.
+    if (player.audio?.paused !== false) resumeQueue();
+  });
+}
 
 function stopPlayer() {
   if (!player.audio) return;
-  clearTimeout(gap.timer); gap.armed = null; player.resumeAt = 0;
+  clearTimeout(gap.timer); gap.armed = null; player.resumeAt = 0; player.streamOffset = 0;
+  clearTimeout(gap.fadeTimer); gap.fading = null;
   clearTimeout(trouble.timer); trouble.tries = 0; trouble.at = 0;
   if (sleepOn()) { clearInterval(sleep.timer); restoreVolume(); sleep.until = 0; sleep.endOfSong = false; showSleep(); } // nothing left to stop
   for (const a of [player.audio, player.spare]) { a.pause(); delete a.dataset.path; a.removeAttribute("src"); a.load(); }
@@ -1032,12 +1626,12 @@ function npBuild() {
   e.seek = h("input", { class: "np-seek", type: "range", min: "0", max: "1000", value: "0", step: "1", "aria-label": "Position in the song" });
   e.seek.addEventListener("input", () => {
     player.seeking = true;
-    const a = player.audio;
-    if (a?.duration) e.time.textContent = `${fmtDuration((e.seek.value / 1000) * a.duration)} / ${fmtDuration(a.duration)}`;
+    const d = trackDuration(player.audio);
+    if (d) e.time.textContent = `${fmtDuration((e.seek.value / 1000) * d)} / ${fmtDuration(d)}`;
   });
   e.seek.addEventListener("change", () => {
-    const a = player.audio;
-    if (a?.duration) a.currentTime = (e.seek.value / 1000) * a.duration;
+    const d = trackDuration(player.audio);
+    if (d) seekTo((e.seek.value / 1000) * d);
     player.seeking = false;
   });
   e.heart = h("span", { class: "np-heart" }); // a quick favourite, without opening the player
@@ -1045,6 +1639,7 @@ function npBuild() {
   // what's streaming, the panel's switch and the volume. The line of progress runs along the bar's top edge.
   e.prev = h("button", { class: "np-more np-prev", type: "button", "aria-label": "Previous song", title: "Previous", onclick: playPrev }, icon("prev"));
   e.shuffle = h("button", { class: "np-more np-toggle", type: "button", "aria-label": "Shuffle", title: "Shuffle", onclick: nextShuffle }, icon("shuffle"));
+  e.repeat = h("button", { class: "np-more np-toggle np-repeat", type: "button", "aria-label": "Repeat", title: "Repeat", onclick: nextRepeat }, icon("repeat"));
   e.auto = h("button", { class: "np-more np-toggle", type: "button", "aria-label": "Autoplay", title: "Autoplay: keep playing similar songs when the queue ends",
     onclick: () => setAutoplay(!player.autoplay) }, icon("autoplay"));
   e.fmt = h("span", { class: "np-more np-fmt" });
@@ -1052,22 +1647,21 @@ function npBuild() {
     onclick: () => document.dispatchEvent(new CustomEvent("codetta:toggle-panel")) }, icon("queue"));
   e.sleep = sleepButton("np-more np-toggle np-sleep");
   e.vol = h("input", { class: "np-more np-vol", type: "range", min: "0", max: "100", step: "1", "aria-label": "Volume" });
-  let volume = 100;
-  try { volume = Math.min(100, Math.max(0, Number(localStorage.getItem("codetta-volume") ?? 100))); } catch { /* private mode */ }
+  const volume = Math.round(player.volume * 100);
   e.vol.value = String(volume);
   e.vol.style.setProperty("--pos", `${volume}%`);
-  playerAudio().volume = volume / 100;
+  playerAudio();
+  syncVolumes();
   e.vol.addEventListener("input", () => {
-    player.audio.volume = e.vol.value / 100;
-    player.spare.volume = e.vol.value / 100;
-    if (sleep.base != null) sleep.base = e.vol.value / 100; // moved during the sleep timer's fade: the morning's volume
+    player.volume = Math.min(100, Math.max(0, Number(e.vol.value))) / 100;
+    syncVolumes();
     e.vol.style.setProperty("--pos", `${e.vol.value}%`);
     try { localStorage.setItem("codetta-volume", e.vol.value); } catch { /* private mode */ }
   });
   // Clipped to the bar's round ends here, not on the bar itself: snow can sit on top of that (festive.js).
   box.replaceChildren(h("div", { class: "np-clip" }, h("div", { class: "np-inner" },
     h("div", { class: "np-left" }, e.expand, e.art, e.info, e.heart),
-    h("div", { class: "np-mid" }, e.shuffle, e.prev, e.play, e.next, e.auto, e.time),
+    h("div", { class: "np-mid" }, e.shuffle, e.prev, e.play, e.next, e.repeat, e.auto, e.time),
     h("div", { class: "np-right" }, e.fmt, e.sleep, e.panel, h("span", { class: "np-more np-volico", "aria-hidden": "true" }, icon("volume")), e.vol, e.close)), e.seek));
   box.setAttribute("role", "region");
   box.setAttribute("aria-label", "Now playing");
@@ -1136,9 +1730,10 @@ function npRender(playing) {
   e.next.disabled = !canGoOn();
   e.shuffle.classList.toggle("on", player.shuffle); e.shuffle.setAttribute("aria-pressed", String(player.shuffle));
   shuffleLook(e.shuffle);
+  repeatLook(e.repeat);
   e.auto.classList.toggle("on", player.autoplay); e.auto.setAttribute("aria-pressed", String(player.autoplay));
   e.panel.classList.toggle("on", document.documentElement.classList.contains("panel-open"));
-  const facts = [(t.format || "").toUpperCase(), t.bitrate ? `${Math.round(t.bitrate / 1000)} kbps` : ""].filter(Boolean);
+  const facts = streamFacts(t);
   setKids(e.fmt, facts.length ? [h("span", { class: "ps-fmt-ico", title: "Streaming from your server" }, icon("wifi")), ...facts.flatMap((f) => [" \u00b7 ", f])] : null);
   box.classList.toggle("is-playing", playing);
   if (box.hidden) {
@@ -1155,10 +1750,11 @@ function npProgress() {
   const a = player.audio;
   psProgress();
   if (!np.built || !a || player.seeking) return;
-  const d = a.duration;
-  np.els.seek.value = d ? String(Math.round((a.currentTime / d) * 1000)) : "0";
-  np.els.seek.style.setProperty("--pos", d ? `${(a.currentTime / d) * 100}%` : "0%");
-  np.els.time.textContent = d ? `${fmtDuration(a.currentTime)} / ${fmtDuration(d)}` : "";
+  const d = trackDuration(a);
+  const pos = trackTime(a);
+  np.els.seek.value = d ? String(Math.round((Math.min(pos, d) / d) * 1000)) : "0";
+  np.els.seek.style.setProperty("--pos", d ? `${(Math.min(pos, d) / d) * 100}%` : "0%");
+  np.els.time.textContent = d ? `${fmtDuration(pos)} / ${fmtDuration(d)}` : "";
   if (ps.host) psLyricsTick(); // the desktop panel's lyrics follow along with the player closed
 }
 
@@ -1167,7 +1763,7 @@ function npProgress() {
 // The player shows "now" (the cover, big); Lyrics and Up next open beside it on a desktop, and take the
 // screen over on a phone. A second tap on their button closes them again.
 const ps = { tab: "now", els: null, washFor: null, host: null }; // host: the desktop panel's two boxes
-const lyr = { path: null, data: null, lines: [], current: -1, word: -1, frame: 0, userScroll: 0,
+const lyr = { path: null, data: null, lines: [], current: -1, word: -1, offset: 0, frame: 0, userScroll: 0,
   found: new Map(), declined: new Set() }; // what LRCLIB had for a song this visit, and the songs you said "not now" for
 
 /** The lyrics are on screen: the player's Lyrics view, or the desktop panel. */
@@ -1176,7 +1772,7 @@ const lyricsShowing = () => ($("#player-dialog")?.open ? ps.tab === "lyrics" : !
 async function loadLyrics() {
   const t = player.track;
   if (!t || lyr.path === t.path) return;
-  lyr.path = t.path; lyr.data = null; lyr.lines = []; lyr.current = -1;
+  lyr.path = t.path; lyr.data = null; lyr.lines = []; lyr.current = -1; lyr.offset = 0;
   renderLyrics();
   try {
     const d = await api("GET", `/api/lyrics?path=${encodeURIComponent(t.path)}`);
@@ -1221,10 +1817,13 @@ function foundNote(d) {
   const save = h("button", { class: "ps-found-btn primary", type: "button", onclick: async () => {
     save.disabled = true;
     try {
-      const res = await api("PATCH", "/api/tracks", { paths: [t.path], changes: { lyrics: [d.lyrics] } });
+      const text = lyr.offset ? shiftLrc(d.lyrics, lyr.offset) : d.lyrics;
+      const res = await api("PATCH", "/api/tracks", { paths: [t.path], changes: { lyrics: [text] } });
       const bad = res.find((x) => !x.ok);
       if (bad) throw new Error(bad.error || "Couldn't save the lyrics.");
+      d.lyrics = text;
       delete d.unsaved; d.source = "tag";
+      if (lyr.offset) { lyr.offset = 0; lyr.lines = d.synced ? parseLrc(text) : []; }
       lyr.found.delete(t.path);
       toast("Lyrics saved in the file. Activity can undo it.", "success");
       if (lyr.data === d) renderLyrics();
@@ -1234,6 +1833,45 @@ function foundNote(d) {
   return h("div", { class: "ps-found", role: "status" },
     h("span", { class: "ps-found-text" }, d.synced ? "Synced lyrics found on LRCLIB. Save them in this file?" : "Lyrics found on LRCLIB. Save them in this file?"),
     h("span", { class: "ps-found-actions" }, save, no));
+}
+
+/** Compact live timing nudge bar for synced lyrics (-0.5s / +0.5s + one-click Save offset). */
+function lyricsNudgeBar(d) {
+  const t = player.track;
+  if (!d?.synced || !t) return null;
+  const nudge = (delta) => {
+    lyr.offset = Math.round((lyr.offset + delta) * 10) / 10;
+    if (lyr.data === d) renderLyrics();
+  };
+  const val = lyr.offset === 0 ? "0.0s" : `${lyr.offset > 0 ? "+" : ""}${lyr.offset.toFixed(1)}s`;
+  const save = (!isListener() && lyr.offset !== 0) ? h("button", {
+    class: "ps-lrc-btn primary", type: "button",
+    onclick: async () => {
+      save.disabled = true;
+      try {
+        const shifted = shiftLrc(d.lyrics, lyr.offset);
+        const res = await api("PATCH", "/api/tracks", { paths: [t.path], changes: { lyrics: [shifted] } });
+        const bad = res.find((x) => !x.ok);
+        if (bad) throw new Error(bad.error || "Couldn't save the lyrics.");
+        d.lyrics = shifted; delete d.unsaved; d.source = "tag";
+        lyr.offset = 0;
+        lyr.lines = parseLrc(shifted);
+        lyr.found.delete(t.path);
+        toast("Lyrics timing saved in the file. Activity can undo it.", "success");
+        if (lyr.data === d) renderLyrics();
+      } catch (err) { toast(err.message, "error"); save.disabled = false; }
+    },
+  }, "Save offset") : null;
+  const reset = lyr.offset !== 0 ? h("button", {
+    class: "ps-lrc-btn", type: "button", title: "Reset timing offset",
+    onclick: () => { lyr.offset = 0; if (lyr.data === d) renderLyrics(); },
+  }, "Reset") : null;
+  return h("div", { class: "ps-lrc-nudge", role: "group", "aria-label": "Lyrics timing" },
+    h("span", { class: "ps-lrc-label" }, "Timing"),
+    h("button", { class: "ps-lrc-btn", type: "button", title: "Show lyrics 0.5 seconds earlier", onclick: () => nudge(-0.5) }, "\u22120.5s"),
+    h("span", { class: `ps-lrc-val${lyr.offset ? " shifted" : ""}`, "aria-live": "polite" }, val),
+    h("button", { class: "ps-lrc-btn", type: "button", title: "Show lyrics 0.5 seconds later", onclick: () => nudge(0.5) }, "+0.5s"),
+    reset, save);
 }
 
 function renderLyrics() {
@@ -1253,12 +1891,12 @@ function renderLyrics() {
     return;
   }
   const note = foundNote(d);
-  const kids = (el) => (note ? [note, el] : [el]);
+  const kids = (el, extra = null) => [note, extra, el].filter(Boolean);
   if (!lyr.lines.length) { setKids(box, kids(h("div", { class: "ps-plain", dir: "auto" }, d.lyrics.replace(/\[[a-z]+:[^\]]*\]\s*/gi, "").replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, "")))); return; }
   setKids(box, kids(h("ol", { class: "ps-lines" }, lyr.lines.map((l, i) => h("li", {
     class: `ps-line${l.words.length ? " by-word" : ""}`, dataset: { i: String(i) }, dir: "auto",
-    onclick: () => { if (player.audio) player.audio.currentTime = l.t + 0.01; },
-  }, l.words.length ? l.words.map((w) => h("span", { class: "ps-word" }, w.text)) : "♪")))));
+    onclick: () => { if (player.audio) seekTo(Math.max(0, l.t + lyr.offset + 0.01)); },
+  }, l.words.length ? l.words.map((w) => h("span", { class: "ps-word" }, w.text)) : "♪"))), lyricsNudgeBar(d)));
   lyr.current = -1; lyr.word = -1;
   psLyricsTick();
 }
@@ -1274,7 +1912,7 @@ function showLyricLine() {
  *  open, it keeps itself going every frame so the words fill smoothly. */
 function psLyricsTick() {
   if (!ps.els || !lyr.lines.length || !player.audio) return;
-  const t = player.audio.currentTime;
+  const t = trackTime(player.audio) - lyr.offset;
   const idx = lineAt(lyr.lines, t + 0.15);
   const items = ps.els.lyrics.querySelectorAll(".ps-line");
   if (idx !== lyr.current && ps.els.lyricLine) {
@@ -1333,8 +1971,8 @@ function psBuild() {
   e.seek = h("input", { class: "np-seek ps-seek", type: "range", min: "0", max: "1000", value: "0", step: "1", "aria-label": "Position in the song" });
   e.seek.addEventListener("input", () => { player.seeking = true; });
   e.seek.addEventListener("change", () => {
-    const a = player.audio;
-    if (a?.duration) a.currentTime = (e.seek.value / 1000) * a.duration;
+    const d = trackDuration(player.audio);
+    if (d) seekTo((e.seek.value / 1000) * d);
     player.seeking = false;
   });
   e.now = h("span", { class: "ps-time" });
@@ -1348,6 +1986,7 @@ function psBuild() {
   const rest = "now"; // where a second tap on Lyrics (or Up next) goes back to
   e.lyricsBtn = h("button", { class: "ps-btn ps-tabbtn", type: "button", "aria-label": "Lyrics", onclick: () => psTab(ps.tab === "lyrics" ? rest : "lyrics") }, icon("lyrics"));
   e.queueBtn = h("button", { class: "ps-btn ps-tabbtn", type: "button", "aria-label": "Up next", onclick: () => psTab(ps.tab === "queue" ? rest : "queue") }, icon("queue"));
+  e.repeat = h("button", { class: "ps-btn ps-tabbtn ps-repeat", type: "button", "aria-label": "Repeat", onclick: nextRepeat }, icon("repeat"));
   e.sleep = sleepButton("ps-btn ps-tabbtn ps-sleep");
   // The line being sung, under the title: tap it for the full lyrics.
   e.lyricLine = h("button", { class: "ps-lyricline", type: "button", hidden: true, "aria-label": "Open the lyrics", onclick: () => psTab("lyrics") },
@@ -1363,7 +2002,7 @@ function psBuild() {
     h("div", { class: "ps-seekrow" }, e.now, e.seek, e.left, e.fmt),
     // Everything about what plays next on one row; the two panels below.
     h("div", { class: "ps-controls" }, e.shuffle, e.prev, e.play, e.next, e.autoplay),
-    h("div", { class: "ps-foot" }, e.lyricsBtn, e.queueBtn, e.sleep));
+    h("div", { class: "ps-foot" }, e.lyricsBtn, e.queueBtn, e.repeat, e.sleep));
   // Closing the player hands the two lists back to the desktop panel.
   $("#player-dialog").addEventListener("close", () => { dockPanel(); renderPlayerSheet(); });
   psSwipes($("#player-dialog"));
@@ -1453,6 +2092,7 @@ function renderPlayerSheet() {
   e.shuffle.classList.toggle("on", player.shuffle);
   e.shuffle.setAttribute("aria-pressed", String(player.shuffle));
   shuffleLook(e.shuffle);
+  repeatLook(e.repeat);
   e.autoplay.classList.toggle("on", player.autoplay);
   e.autoplay.setAttribute("aria-pressed", String(player.autoplay));
   e.next.disabled = !canGoOn();
@@ -1464,8 +2104,8 @@ function renderPlayerSheet() {
   d.classList.toggle("now-mode", ps.tab === "now");
   d.classList.toggle("queue-mode", ps.tab === "queue");
   d.classList.toggle("lyrics-mode", ps.tab === "lyrics");
-  // What's coming down the line: the file's own format and bitrate (Codetta's player streams the file as it is).
-  const facts = [(t.format || "").toUpperCase(), t.bitrate ? `${Math.round(t.bitrate / 1000)} kbps` : ""].filter(Boolean);
+  // What's coming down the line: the transcoded target (if active), or the file's own format and bitrate.
+  const facts = streamFacts(t);
   setKids(e.fmt, facts.length ? [h("span", { class: "ps-fmt-ico", title: "Streaming from your server" }, icon("wifi")), ...facts.flatMap((f) => [" \u00b7 ", f])] : null);
   loadLyrics(); // the line being sung shows under the title
   if (ps.washFor !== t.path) {
@@ -1537,9 +2177,13 @@ function drawQueue(e) {
             : h("span", {}, `Similar to ${player.because}`),
       player.because && player.source && picked !== "artist" && picked !== "genre" ? " · " : null,
       player.source && picked !== "artist" && picked !== "genre" ? h("span", {}, `from ${player.source}`) : null));
-  const empty = player.autoplay
-    ? (player.extending ? "Finding similar songs…" : "Autoplay picks similar songs from your library when this one ends.")
-    : "Nothing after this one. Play a song in another album to queue it up, or turn on Autoplay.";
+  const empty = player.repeat === "one"
+    ? "Repeating this song."
+    : player.repeat === "all" && player.order.length > 1
+      ? "The queue starts over after this song."
+      : player.autoplay
+        ? (player.extending ? "Finding similar songs…" : "Autoplay picks similar songs from your library when this one ends.")
+        : "Nothing after this one. Play a song in another album to queue it up, or turn on Autoplay.";
   const row = (qi, k) => {
     const x = player.queue[qi];
     const name = first(x, "title") || x.name;
@@ -1578,6 +2222,21 @@ function shuffleLook(btn) {
   const name = smart ? "Smart shuffle" : "Shuffle";
   btn.setAttribute("aria-label", name);
   btn.title = smart ? "Smart shuffle: your list in random order, with songs that fit mixed in" : name;
+}
+
+/** The repeat button's look and name: off, repeat queue, or repeat one song. */
+function repeatLook(btn) {
+  const mode = player.repeat;
+  btn.classList.toggle("on", mode !== "off");
+  btn.setAttribute("aria-pressed", String(mode !== "off"));
+  const iconName = mode === "one" ? "repeat1" : "repeat";
+  if (btn.dataset.shows !== iconName) {
+    btn.dataset.shows = iconName;
+    setKids(btn, icon(iconName));
+  }
+  const label = mode === "all" ? "Repeat queue" : mode === "one" ? "Repeat one song" : "Repeat";
+  btn.setAttribute("aria-label", label);
+  btn.title = mode === "all" ? "Repeat: the whole queue" : mode === "one" ? "Repeat: this song" : "Repeat: off";
 }
 
 /** In Up next's Autoplay heading: how it's picking, and a menu to pick another way. */
@@ -1648,13 +2307,14 @@ function queueDrag(ev, grip) {
 function psProgress() {
   const a = player.audio;
   if (!ps.els || !$("#player-dialog")?.open || !a) return;
-  const d = a.duration;
+  const d = trackDuration(a);
+  const pos = trackTime(a);
   if (!player.seeking) {
-    ps.els.seek.value = d ? String(Math.round((a.currentTime / d) * 1000)) : "0";
-    ps.els.seek.style.setProperty("--pos", d ? `${(a.currentTime / d) * 100}%` : "0%");
+    ps.els.seek.value = d ? String(Math.round((Math.min(pos, d) / d) * 1000)) : "0";
+    ps.els.seek.style.setProperty("--pos", d ? `${(Math.min(pos, d) / d) * 100}%` : "0%");
   }
-  ps.els.now.textContent = fmtDuration(a.currentTime || 0);
-  ps.els.left.textContent = d ? `-${fmtDuration(Math.max(0, d - a.currentTime))}` : "";
+  ps.els.now.textContent = fmtDuration(pos);
+  ps.els.left.textContent = d ? `-${fmtDuration(Math.max(0, d - pos))}` : "";
   psLyricsTick();
 }
 

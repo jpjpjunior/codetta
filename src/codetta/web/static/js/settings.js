@@ -14,7 +14,12 @@ import { isPhone, folderView, setFolderView } from "./tools.js";
 import { setAdvanced, stopLogPolling } from "./editor.js";
 import { MARK_PLACES, badgesOn, markPlace, setBadgesOn, setMarkPlace } from "./yours.js";
 import { folderCache } from "./browse.js";
-import { AUTOPLAY_MODES, autoplayMode, autoplayModes, autoplayOn, setAutoplay, setAutoplayMode } from "./player.js";
+import {
+  AUTOPLAY_MODES, CROSSFADE_OPTIONS, EQ_BANDS, EQ_PRESETS, REPLAYGAIN_MODES, STREAM_QUALITIES,
+  autoplayMode, autoplayModes, autoplayOn, crossfadeSeconds, eqGains, eqPreset, replayGainMode,
+  resetEq, setAutoplay, setAutoplayMode, setCrossfadeSeconds, setEqBand, setEqPreset,
+  setReplayGainMode, setStreamQuality, streamQuality, transcodeFormats,
+} from "./player.js";
 import { MOTION_MODES, motionMode, motionModes, setMotionMode } from "./motion.js";
 import { syncAccountSettings, syncAccountTiles } from "./account.js";
 import { confidenceChooser, connectionOn, loadConnections, renderConnections } from "./setup.js";
@@ -158,13 +163,61 @@ function drawLibrary() {
   ]);
 }
 
+function eqPanel() {
+  const host = h("div", { class: "eq-panel" });
+  const fmtFreq = (f) => (f >= 1000 ? `${f / 1000}k` : String(f));
+  const fmtDb = (v) => (v > 0 ? `+${v}` : String(v));
+  const draw = () => {
+    const preset = eqPreset();
+    const gains = eqGains();
+    const select = h("select", { class: "eq-select", "aria-label": "Equalizer preset" },
+      Object.entries(EQ_PRESETS).map(([k, label]) => h("option", { value: k, selected: k === preset }, label)));
+    select.addEventListener("change", () => { setEqPreset(select.value); draw(); });
+    const resetBtn = preset !== "off" && preset !== "flat"
+      ? h("button", { class: "btn eq-reset", type: "button", onclick: () => { resetEq(); draw(); } }, "Reset")
+      : null;
+    const head = h("div", { class: "eq-head" }, select, resetBtn);
+    if (preset === "off") { setKids(host, head); return; }
+    const sliders = h("div", { class: "eq-bands" }, EQ_BANDS.map((freq, i) => {
+      const dbOut = h("span", { class: "eq-db" }, fmtDb(gains[i]));
+      const input = h("input", {
+        class: "eq-slider", type: "range", min: "-12", max: "12", step: "0.5", value: String(gains[i]),
+        "aria-label": `${fmtFreq(freq)} Hz`,
+      });
+      input.addEventListener("input", () => {
+        const v = Number(input.value);
+        dbOut.textContent = fmtDb(v);
+        setEqBand(i, v);
+        if (select.value !== "custom") { select.value = "custom"; }
+      });
+      return h("label", { class: "eq-band" }, dbOut, input, h("span", { class: "eq-freq" }, fmtFreq(freq)));
+    }));
+    setKids(host, head, sliders);
+  };
+  draw();
+  return host;
+}
+
 function drawListening() {
+  const canTranscode = transcodeFormats().length > 0;
   setKids($("#set-listening"),
     row("Autoplay", "When your queue ends, similar songs keep playing. Codetta finds them with AudioMuse-AI or ListenBrainz (below) or Deezer (in Connections), whichever is on.",
       toggle(autoplayOn(), setAutoplay), { keys: "autoplay similar radio keep playing queue" }),
     row("How Autoplay picks", "Codetta Mix weighs the artist, everyone featured, similar artists, era and genre together. The others go by one thing only. Smart shuffle picks the same way.",
       segmented("How Autoplay picks", autoplayModes().map((m) => [m, AUTOPLAY_MODES[m]]), autoplayMode(), setAutoplayMode),
       { keys: "autoplay mode codetta mix audiomuse same artist same genre smart shuffle radio" }),
+    canTranscode ? row("Stream quality", "Original sends the file as-is, and automatically transcodes formats your browser can't play (like WMA, DSF or WavPack). Opus 128k and MP3 192k save mobile data.",
+      segmented("Stream quality", Object.entries(STREAM_QUALITIES), streamQuality(), setStreamQuality),
+      { keys: "stream quality transcode data saver cellular mobile opus mp3 bitrate original fallback wma dsf", local: true }) : null,
+    row("Volume leveling (ReplayGain)", "Levels playback volume using ReplayGain tags in your files. Track makes every song equally loud; Album keeps quiet and loud tracks on an album in proportion.",
+      segmented("Volume leveling (ReplayGain)", Object.entries(REPLAYGAIN_MODES), replayGainMode(), setReplayGainMode),
+      { keys: "volume leveling replaygain loudness gain normalize track album off", local: true }),
+    row("Smart crossfade", "Smoothly blends between songs in shuffle, mixes and playlists, while keeping consecutive tracks on the same album untouched and gapless.",
+      segmented("Smart crossfade", Object.entries(CROSSFADE_OPTIONS), String(crossfadeSeconds()), (v) => setCrossfadeSeconds(Number(v))),
+      { keys: "smart crossfade blend fade gapless plexamp transitions seconds", local: true }),
+    row("Equalizer", "10-band Web Audio equalizer for this device. Uses zero CPU when off.",
+      eqPanel(),
+      { keys: "equalizer eq 10-band bass boost vocal acoustic late night custom presets", local: true }),
     row("Animated covers", motionModes().includes("hover")
       ? "Big covers: the player and an album's page. Everywhere: grids and lists too. On hover: a small cover moves while your pointer rests on it. (Apple Music's covers are in Connections; a cover.mp4 in an album folder always counts.)"
       : "Big covers: the player and an album's page. Everywhere: grids and lists too. When scrolling stops: the small covers on screen move once you stop scrolling. (Apple Music's covers are in Connections; a cover.mp4 in an album folder always counts.)",

@@ -104,3 +104,23 @@ export function wordAt(line, t) {
   }
   return { word: ws.length, part: 0 };
 }
+
+function formatStamp(totalSec) {
+  const clamped = Math.max(0, totalSec);
+  const cs = Math.round(clamped * 100);
+  const mins = Math.floor(cs / 6000);
+  const secs = Math.floor((cs % 6000) / 100);
+  const hund = cs % 100;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(hund).padStart(2, "0")}`;
+}
+
+/** Shift every [mm:ss.xx] line stamp and <mm:ss.xx> word stamp in ``text`` by ``deltaSec`` seconds (clamped >= 0). */
+export function shiftLrc(text, deltaSec) {
+  if (!text || !deltaSec) return text;
+  const shift = (open, close) => (_, m, s, f) => {
+    const t = Number(m) * 60 + Number(s) + (f ? Number(`0.${f}`) : 0) + deltaSec;
+    return `${open}${formatStamp(t)}${close}`;
+  };
+  return text.replace(STAMP, shift("[", "]")).replace(WORD_STAMP, shift("<", ">"));
+}
+

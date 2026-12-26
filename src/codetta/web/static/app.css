@@ -5898,3 +5898,30 @@ button.ibx-open { cursor: pointer; }
 .ibx-more .sk-look { max-width: none; }
 .ibx-more .sk-look > .link-btn { margin-top: 8px; }
 .sk-item.focus { background: none; }
+
+/* ---- 10-Band Equalizer (Settings -> Listening) ---- */
+.set-row:has(.eq-bands) { grid-template-columns: 1fr; }
+.eq-panel { display: grid; gap: 12px; }
+.eq-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.eq-select { min-height: 36px; padding: 6px 10px; border-radius: 9px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 13.5px; }
+.eq-reset { min-height: 34px; padding: 4px 12px; font-size: 12.5px; }
+.eq-bands { display: grid; grid-template-columns: repeat(10, minmax(26px, 1fr)); gap: 6px; padding: 12px 8px 8px;
+  border-radius: 12px; background: var(--surface-2, rgba(127, 127, 127, 0.08)); overflow-x: auto; }
+.eq-band { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+.eq-db { font-variant-numeric: tabular-nums; font-size: 10.5px; min-height: 14px; color: var(--ink); }
+.eq-slider { writing-mode: vertical-lr; direction: rtl; width: 24px; height: 104px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.eq-freq { font-variant-numeric: tabular-nums; font-size: 10.5px; font-weight: 600; }
+
+/* ---- Live LRC timing nudge bar ---- */
+.ps-lrc-nudge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 12px; padding: 6px 10px;
+  border-radius: 10px; background: rgba(127, 127, 127, 0.14); font-size: 12.5px; }
+.ps-lrc-label { color: var(--muted); font-weight: 600; margin-right: 2px; }
+.ps-lrc-val { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; font-weight: 600; opacity: 0.78; }
+.ps-lrc-val.shifted { opacity: 1; color: var(--accent); }
+.ps-lrc-btn { border: 1px solid rgba(127, 127, 127, 0.25); background: transparent; color: inherit; border-radius: 7px;
+  padding: 3px 8px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.ps-lrc-btn:hover { background: rgba(127, 127, 127, 0.18); }
+.ps-lrc-btn.primary { background: var(--accent); color: #fff; border-color: transparent; margin-left: auto; }
+.ps-lrc-btn:disabled { opacity: 0.5; cursor: default; }
+

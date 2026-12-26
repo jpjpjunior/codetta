@@ -9,6 +9,7 @@ import time
 
 from fastapi import HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from codetta.core.artwork import sniff_image_type
 from codetta.core.health import IMAGE_EXT
@@ -59,6 +60,7 @@ def register(app, shared) -> None:
     require_library = shared.require_library
     to_out = shared.to_out
     tracks_out = shared.tracks_out
+    transcoder = shared.transcoder
 
     @app.get("/api/browse", response_model=BrowseOut)
     def browse(path: str = Query("", max_length=MAX_PATH_CHARS, description="Folder, relative to the music folder")):
@@ -103,15 +105,32 @@ def register(app, shared) -> None:
         return to_out(path, engine.load_metadata(library.resolve(path)))
 
     @app.get("/api/stream", responses={200: {"content": {"audio/*": {}}}, 206: {"description": "Part of the file"}})
-    def stream(request: Request, path: str = Query(..., max_length=MAX_PATH_CHARS, description="File, relative to the music folder")):
-        """The audio for the in-browser player. Supports seeking (HTTP range requests); nothing is
-        converted or cached. A FLAC or MP3 with a big picture inside comes without it
-        (core/leanstream.py), so the sound starts sooner: the player shows the cover from /api/art."""
+    def stream(
+        request: Request,
+        path: str = Query(..., max_length=MAX_PATH_CHARS, description="File, relative to the music folder"),
+        format: str | None = Query(None, max_length=16, description="Optional target format (opus, mp3, aac)"),
+        max_bitrate: int = Query(0, ge=0, le=10000, description="Optional max bitrate in kbps (data saver)"),
+        offset: float = Query(0.0, ge=0.0, le=86400.0, description="Optional start offset in seconds for transcoded streams"),
+    ):
+        """The audio for the in-browser player. Supports seeking (HTTP range requests), on-the-fly
+        transcoding when requested for unsupported formats or data saver, and lean streaming
+        (core/leanstream.py) so FLAC/MP3 files with big embedded covers start sooner."""
         require_library()
         target = library.resolve(path)
         mime = STREAM_TYPES.get(target.suffix.lower())
         if mime is None or not target.is_file():
             raise HTTPException(404, "No such audio file")
+        if (format or max_bitrate > 0) and transcoder.ffmpeg:
+            suffix = target.suffix.lower().lstrip(".")
+            stored = lib_index.stored([path]).get(path)
+            file_kbps = int((stored[2].get("bitrate") or 0) / 1000) if stored else 0
+            plan = transcoder.plan(format, max_bitrate, suffix, file_kbps, default="mp3")
+            if plan is not None:
+                chunks = transcoder.stream(target, plan, offset)
+                if chunks is not None:
+                    return StreamingResponse(chunks, media_type=plan.content_type,
+                                             headers={"Cache-Control": "no-store"},
+                                             background=BackgroundTask(chunks.close))
         headers = {"Cache-Control": "private, max-age=3600", "Accept-Ranges": "bytes"}
         slim = lean(target)
         if slim is None:
@@ -132,11 +151,11 @@ def register(app, shared) -> None:
 
         def body():
             with target.open("rb") as f:
-                for source, offset, length in slim.ranges(start, end):
+                for source, pos, length in slim.ranges(start, end):
                     if source == "head":
-                        yield slim.head[offset:offset + length]
+                        yield slim.head[pos:pos + length]
                         continue
-                    f.seek(offset)
+                    f.seek(pos)
                     while length > 0:
                         chunk = f.read(min(length, 256 * 1024))
                         if not chunk:

@@ -86,6 +86,7 @@ def register(app, shared) -> None:
             # Album matching works with any of MusicBrainz, Deezer or iTunes switched on.
             "matching": any(connections.enabled(c) for c in ("musicbrainz", "deezer", "itunes", "discogs")),
             "replaygain": shared.meter.available,
+            "transcode_formats": shared.transcoder.formats(),
             # How Autoplay can pick songs here: AudioMuse only while it's connected and set up.
             "autoplay_modes": ["mix", *(["audiomuse"] if getattr(getattr(shared, "audiomuse", None), "ready", False) else []), "artist", "genre"],
         }
