@@ -361,7 +361,8 @@ class Catalog:
                            ("year", _year(t)), ("genre", (_split(_all(t, "genre")) or [""])[0]),
                            ("bpm", _int(_first(t, "bpm"))), ("comment", _first(t, "comment")[:500]),
                            ("sortName", _first(t, "titlesort")), ("musicBrainzId", _mbid(t, "musicbrainz_trackid")),
-                           ("samplingRate", s.track.get("sample_rate")), ("channelCount", s.track.get("channels"))):
+                           ("samplingRate", s.track.get("sample_rate")), ("channelCount", s.track.get("channels")),
+                           ("bitDepth", s.track.get("bits"))):
             if value:
                 out[key] = value
         rg = {k: v for k, v in (("trackGain", _float(_first(t, "replaygain_track_gain"))),

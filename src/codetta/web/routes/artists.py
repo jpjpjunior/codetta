@@ -50,9 +50,9 @@ def register(app, shared) -> None:
 
     art = ArtistArt(settings.music_dir, settings.config_dir / "artist-art", lambda: connections.enabled("deezer"),
                     shared.fetch_catalog or shared.catalog_fetch, shared.download_art, folders_of)
-    shared.share(artist_art=art)
     info = ArtistInfo(settings.config_dir / "artist-info.json", shared.mb, shared.wiki_fetch,
                       shared.fetch_catalog or shared.catalog_fetch, connections.enabled)
+    shared.share(artist_art=art, artist_info=info)
     library, engine = shared.library, shared.engine
     require_library = shared.require_library
 
