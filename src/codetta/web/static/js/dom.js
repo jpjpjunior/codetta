@@ -298,6 +298,7 @@ const ICONS = {
   chart: '<svg viewBox="0 0 20 20"><path d="M4.5 16v-5M10 16V4M15.5 16V8"/></svg>',
   pulse: '<svg viewBox="0 0 20 20"><path d="M2.5 10.5h3.5l2-5 3.5 9 2-4.5h4"/></svg>',
   paste: '<svg viewBox="0 0 20 20"><rect x="4.5" y="4" width="11" height="13" rx="2"/><path d="M8 4V3h4v1"/><path d="M7.5 9h5M7.5 12h3"/></svg>',
+  book: '<svg viewBox="0 0 20 20"><path d="M3 4.5h5a2.5 2.5 0 0 1 2 1v10.5a2 2 0 0 0-2-1H3z"/><path d="M17 4.5h-5a2.5 2.5 0 0 0-2 1v10.5a2 2 0 0 1 2-1h5z"/></svg>',
 };
 
 const iconCache = new Map(); // each icon is parsed once, then cloned (a big folder draws thousands)

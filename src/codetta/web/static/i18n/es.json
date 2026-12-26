@@ -4035,6 +4035,16 @@
   "File into library": "Archivar en biblioteca",
   "Music folder root": "Raíz de la carpeta de música",
   "Which mounted library filed albums are moved into.": "En qué biblioteca montada se mueven los álbumes archivados.",
-  "There's no library called “{target_lib}”.": "No hay ninguna biblioteca llamada “{target_lib}”."
+  "There's no library called “{target_lib}”.": "No hay ninguna biblioteca llamada “{target_lib}”.",
+  "(Empty file)": "(Archivo vacío)",
+  "Booklet & scans": "Libreto y escaneos",
+  "Booklet and scans": "Libreto y escaneos",
+  "Click to zoom": "Haz clic para ampliar",
+  "Couldn’t copy text.": "No se pudo copiar el texto.",
+  "Couldn't copy text.": "No se pudo copiar el texto.",
+  "Open PDF": "Abrir PDF",
+  "This file couldn't be loaded.": "No se pudo cargar este archivo.",
+  "This scan couldn't be loaded.": "No se pudo cargar este escaneo.",
+  "View booklets, artwork scans and liner notes": "Ver libretos, escaneos de carátulas y notas del álbum"
  }
 }

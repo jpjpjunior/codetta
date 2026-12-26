@@ -4528,6 +4528,66 @@ dialog.cover-view.closing::backdrop { animation: fade-out 160ms ease forwards; }
 .cover-view-close:hover { background: rgba(255, 255, 255, 0.24); }
 @media (prefers-reduced-motion: reduce) { dialog.cover-view[open], dialog.cover-view::backdrop { animation: none; } }
 
+/* ---- Album booklet, scans & liner notes (js/booklet.js) ---- */
+dialog.booklet-view { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
+  background: transparent; color: #fff; overflow: hidden; display: flex; flex-direction: column; }
+dialog.booklet-view:not([open]) { display: none; }
+dialog.booklet-view::backdrop { background: rgba(0, 0, 0, 0.88); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  animation: fade-in 200ms ease both; }
+dialog.booklet-view[open] { animation: glass-pop 240ms var(--spring) both; }
+dialog.booklet-view.closing { animation: fade-out 160ms ease forwards; }
+dialog.booklet-view.closing::backdrop { animation: fade-out 160ms ease forwards; }
+.booklet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.55), transparent); z-index: 2; }
+.booklet-title-group { display: flex; flex-direction: column; min-width: 0; }
+.booklet-title { font-size: 15px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.booklet-sub { font-size: 12.5px; color: rgba(255, 255, 255, 0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.booklet-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.booklet-open { color: #fff; background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.18); text-decoration: none; }
+.booklet-open:hover { background: rgba(255, 255, 255, 0.24); }
+.booklet-close { width: 40px; height: 40px; border-radius: 50%; color: #fff; background: rgba(255, 255, 255, 0.14); }
+.booklet-close:hover { background: rgba(255, 255, 255, 0.24); }
+.booklet-stage { position: relative; flex: 1 1 0; min-height: 0; display: flex; align-items: center; justify-content: center;
+  padding: 8px max(56px, env(safe-area-inset-right)) 12px max(56px, env(safe-area-inset-left)); overflow: auto; }
+.booklet-img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain;
+  border-radius: 4px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6); opacity: 0; cursor: zoom-in;
+  transition: opacity var(--dur-slow) ease, transform 180ms ease; }
+.booklet-img.loaded { opacity: 1; }
+.booklet-img.zoomed { max-width: none; max-height: none; cursor: zoom-out; }
+.booklet-nav { position: absolute; top: 50%; transform: translateY(-50%); z-index: 2; width: 42px; height: 42px; border-radius: 50%;
+  color: #fff; background: rgba(255, 255, 255, 0.14); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.booklet-nav:hover { background: rgba(255, 255, 255, 0.26); }
+.booklet-nav.prev { left: max(10px, env(safe-area-inset-left)); }
+.booklet-nav.prev svg { transform: rotate(180deg); }
+.booklet-nav.next { right: max(10px, env(safe-area-inset-right)); }
+.booklet-card { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px 32px; border-radius: 16px;
+  background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14); max-width: 420px; text-align: center; }
+.booklet-card-ico svg { width: 40px; height: 40px; stroke: rgba(255, 255, 255, 0.85); fill: none; stroke-width: 1.5; }
+.booklet-card-name { font-size: 16px; word-break: break-word; }
+.booklet-card-meta { font-size: 13px; color: rgba(255, 255, 255, 0.68); }
+.booklet-card-actions { display: flex; gap: 10px; margin-top: 6px; }
+.booklet-text-wrap { display: flex; flex-direction: column; width: min(760px, 100%); max-height: 100%; border-radius: 14px;
+  background: rgba(20, 22, 26, 0.92); border: 1px solid rgba(255, 255, 255, 0.14); overflow: hidden; }
+.booklet-text-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
+.booklet-text-name { font-size: 13px; font-weight: 600; color: rgba(255, 255, 255, 0.85); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.booklet-pre { margin: 0; padding: 16px 18px; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px; line-height: 1.55; color: rgba(255, 255, 255, 0.9); white-space: pre-wrap; word-break: break-word; }
+.booklet-strip { display: flex; gap: 8px; padding: 10px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  overflow-x: auto; justify-content: safe center; background: linear-gradient(0deg, rgba(0, 0, 0, 0.6), transparent); z-index: 2; }
+.booklet-thumb { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 4px; width: 68px; padding: 4px;
+  border: 2px solid transparent; border-radius: 8px; background: rgba(255, 255, 255, 0.08); color: rgba(255, 255, 255, 0.78);
+  cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
+.booklet-thumb:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.booklet-thumb.active { border-color: #fff; background: rgba(255, 255, 255, 0.2); color: #fff; }
+.booklet-thumb img { width: 56px; height: 56px; object-fit: cover; border-radius: 4px; display: block; }
+.booklet-thumb-badge { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12); font-size: 11px; font-weight: 700; letter-spacing: 0.04em; }
+.booklet-thumb-label { font-size: 10.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) { .booklet-stage { padding-inline: 12px; } .booklet-nav { width: 36px; height: 36px; } }
+@media (prefers-reduced-motion: reduce) { dialog.booklet-view[open], dialog.booklet-view::backdrop { animation: none; } }
+
 /* A one-time heads-up under the top bar (AcoustID's 2027 change): the same yellow as the Deezer note */
 .topbar:has(> .notice-bar:not([hidden])) { flex-wrap: wrap; }
 .notice-bar {
