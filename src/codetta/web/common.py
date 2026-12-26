@@ -232,6 +232,7 @@ MANAGER_ROUTES = LISTENER_ROUTES | frozenset({
     ("PUT", "/api/import"), ("POST", "/api/import/done"), ("GET", "/api/cue"), ("POST", "/api/cue/split"),
     ("GET", "/api/organize/settings"), ("POST", "/api/organize/preview"), ("POST", "/api/organize/example"),
     ("POST", "/api/organize/apply"), ("GET", "/api/tagger-scripts"), ("POST", "/api/tagger-scripts/run"),
+    ("GET", "/api/artist-rules"), ("POST", "/api/artist-rules/run"),
     ("GET", "/api/deleted"), ("POST", "/api/deleted/restore"), ("POST", "/api/deleted/erase"),
     # Library health, Auto-match, the Inbox and Soulseek requests
     ("GET", "/api/library-health"), ("GET", "/api/library-health/summary"), ("POST", "/api/library-health/fix"),
@@ -412,6 +413,29 @@ class TaggerScriptsIn(BaseModel):
 class TaggerRunIn(BaseModel):
     paths: list[str] = Field(default=[], max_length=MAX_PATHS_PER_REQUEST)  # these files...
     folder: str | None = Field(default=None, max_length=MAX_PATH_CHARS)  # ...or the audio files in this folder
+    recursive: bool = False
+    dry_run: bool = True
+
+
+class ArtistRuleIn(BaseModel):
+    match: str = Field(default="", max_length=200)
+    replace: str = Field(default="", max_length=200)
+    mode: Literal["contains", "starts", "exact", "regex"] = "contains"
+    target: Literal["tag", "folder"] = "tag"
+    on: bool = True
+
+
+class ArtistRulesIn(BaseModel):
+    rules: list[ArtistRuleIn] = Field(default=[], max_length=500)
+
+
+class ArtistRulesImportIn(BaseModel):
+    script: str = Field(max_length=100_000)
+
+
+class ArtistRulesRunIn(BaseModel):
+    paths: list[str] = Field(default=[], max_length=MAX_PATHS_PER_REQUEST)
+    folder: str | None = Field(default=None, max_length=MAX_PATH_CHARS)
     recursive: bool = False
     dry_run: bool = True
 

@@ -15,6 +15,7 @@ from fastapi import HTTPException, Query
 from fastapi.responses import RedirectResponse, Response
 
 from codetta.core.acoustid import FingerprintError, UserKeyNeeded, rank_releases
+from codetta.core.artistrules import apply_tag_rules
 from codetta.core.artwork import sniff_image_type
 from codetta.core.catalogs import Catalogs, catalog_link_id, catalog_raw_ok, is_catalog_id
 from codetta.core.editions import FORMATS as EDITION_FORMATS
@@ -588,6 +589,18 @@ def register(app, shared) -> None:
                             changes.pop(key, None)  # the action put it back as it was
                             continue
                         changes[key] = {"old": old, "new": new or [], "by": label}
+                # Settings → Library → Artist name rules (#70): standardize albumartist on every match.
+                rules = shared.artist_rules() if hasattr(shared, "artist_rules") else []
+                if rules:
+                    after = {**meta.tags, **{k: c["new"] for k, c in changes.items()}}
+                    for key, new in apply_tag_rules(after, rules).items():
+                        if not is_tag_supported(meta.format or "", key):
+                            continue
+                        old = meta.tags.get(key, [])
+                        if new == old:
+                            changes.pop(key, None)
+                            continue
+                        changes[key] = {"old": old, "new": new, "by": "Artist name rules"}
                 # Settings → Library → Tagger scripts (Picard's), on the song as the match and the actions leave
                 # it, in the same write and undo: Picard runs them before it saves (#48).
                 scripts = shared.tagger_scripts() if hasattr(shared, "tagger_scripts") else []

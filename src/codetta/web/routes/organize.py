@@ -3,6 +3,15 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
+from codetta.core.artistrules import (
+    ArtistRuleError,
+    apply_tag_rules,
+    enabled_artist_rules,
+    load_artist_rules,
+    parse_picard_artist_script,
+    save_artist_rules,
+    suggest_artist_rules,
+)
 from codetta.core.library import is_special
 from codetta.core.engine import MetadataError
 from codetta.core.library import LibraryPathError, TooManyFilesError, audio_files
@@ -20,6 +29,7 @@ from codetta.core.organize import (
     load_pattern,
     load_tagger_scripts,
     save_tagger_scripts,
+    with_artist_rules,
     with_tagger_scripts,
     plan_moves,
     render,
@@ -30,7 +40,18 @@ from codetta.core.organize import (
 from codetta.core.organize import (
     PRESETS as ORGANIZE_PRESETS,
 )
-from codetta.web.common import MAX_ORGANIZE, OrganizeIn, PatternIn, TaggerRunIn, TaggerScriptsIn, _name, _unique
+from codetta.web.common import (
+    MAX_ORGANIZE,
+    ArtistRulesImportIn,
+    ArtistRulesIn,
+    ArtistRulesRunIn,
+    OrganizeIn,
+    PatternIn,
+    TaggerRunIn,
+    TaggerScriptsIn,
+    _name,
+    _unique,
+)
 
 
 def register(app, shared) -> None:
@@ -45,6 +66,7 @@ def register(app, shared) -> None:
 
     pattern_file = settings.config_dir / "organize.json"
     scripts_file = settings.config_dir / "tagger-scripts.json"
+    artist_rules_file = settings.config_dir / "artist-rules.json"
 
     def organize_plan(body: OrganizeIn) -> tuple[str, list[Move], list[Source]]:
         require_library()
@@ -78,7 +100,8 @@ def register(app, shared) -> None:
                 sources.append(Source(rel, meta.tags, meta.format or "", src_lib, sound_of(meta)))
             except (MetadataError, LibraryPathError, OSError) as exc:
                 errors.append(Move(rel, rel, "error", str(exc)))
-        moves = plan_moves(library.resolve, sources, pattern, library_roots=lib_roots, scripts=enabled_scripts(scripts_file))
+        moves = plan_moves(library.resolve, sources, pattern, library_roots=lib_roots,
+                           scripts=enabled_scripts(scripts_file), artist_rules=enabled_artist_rules(artist_rules_file))
         for m in moves:
             if m.status == "move" and (library.in_readonly_library(m.src, ro_roots) or library.in_readonly_library(m.dst, ro_roots)):
                 m.status, m.reason = "error", "That library is read-only, so it stays where it is"
@@ -117,7 +140,114 @@ def register(app, shared) -> None:
             "genre": ["Ambient"], "label": ["Low Orbit Records"], "releasetype": ["album"],
             "catalognumber": ["LOR-014"],
         }, "flac", sample_lib)
+        sample = with_artist_rules([sample], enabled_artist_rules(artist_rules_file))[0]
         return {"ok": True, "single": render(body.pattern, sample, False), "multi": render(body.pattern, sample, True)}
+
+    @app.get("/api/artist-rules")
+    def get_artist_rules() -> dict:
+        """Standardize Album Artist names (issue #70): simple GUI rules that rewrite ``albumartist``
+        tags or override Organize folder names."""
+        return {"rules": [r.to_dict() for r in load_artist_rules(artist_rules_file)]}
+
+    @app.put("/api/artist-rules")
+    def put_artist_rules(body: ArtistRulesIn) -> dict:
+        try:
+            saved = save_artist_rules(artist_rules_file, [x.model_dump() for x in body.rules])
+            return {"rules": [r.to_dict() for r in saved]}
+        except ArtistRuleError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(500, f"Could not save to the config folder: {exc}") from exc
+
+    @app.post("/api/artist-rules/import")
+    def import_artist_rules(body: ArtistRulesImportIn) -> dict:
+        """Parse a Picard ``$if($rsearch(%albumartist%,...),$set(...))`` script into GUI rules (preview only)."""
+        rules, skipped = parse_picard_artist_script(body.script)
+        return {"rules": [r.to_dict() for r in rules], "skipped": skipped}
+
+    @app.get("/api/artist-rules/suggest")
+    def artist_rule_suggestions() -> dict:
+        """Scan the indexed library for near-duplicate or band/solo Album Artist variants."""
+        require_library()
+        cat = shared.music_catalog.get()
+        # Use raw albumartist tag spellings (not sfold-merged cat.artists) so punctuation/dot variants like
+        # ".38 Special" vs "38 Special" or "B.B. King" vs "B. B. King" stay distinct for suggestions.
+        albums_by_raw: dict[str, set[str]] = {}
+        for s in cat.songs.values():
+            tags = s.track.get("tags") or {}
+            vals = [v.strip() for v in (tags.get("albumartist") or []) if v and v.strip()]
+            if not vals:
+                vals = [v.strip() for v in (tags.get("artist") or [])[:1] if v and v.strip()]
+            for val in vals:
+                albums_by_raw.setdefault(val, set()).add(s.album_id)
+        artists = [(name, len(aids)) for name, aids in albums_by_raw.items()]
+        existing = load_artist_rules(artist_rules_file)
+        return {"suggestions": suggest_artist_rules(artists, existing)}
+
+    @app.post("/api/artist-rules/run")
+    def run_artist_rules(body: ArtistRulesRunIn) -> dict:
+        """Preview or apply enabled ``tag`` artist name rules to songs (one undoable Activity entry)."""
+        require_library()
+        rules = [r for r in enabled_artist_rules(artist_rules_file) if r.target == "tag"]
+        if not rules:
+            raise HTTPException(422, "Turn on an artist rule set to “Tag & folder” first (Settings → Library → Artist name rules).")
+        scanned = 0
+        if body.folder is not None:
+            if body.folder == "" and body.recursive:
+                cat = shared.music_catalog.get()
+                if cat.songs:
+                    scanned = len(cat.songs)
+                    rels = [s.path for s in cat.songs.values() if apply_tag_rules(s.track.get("tags") or {}, rules)][:MAX_ORGANIZE]
+                else:
+                    try:
+                        rels = audio_files(library, body.folder, body.recursive, MAX_ORGANIZE)
+                    except TooManyFilesError as exc:
+                        raise HTTPException(422, str(exc)) from exc
+                    scanned = len(rels)
+            else:
+                try:
+                    rels = audio_files(library, body.folder, body.recursive, MAX_ORGANIZE)
+                except TooManyFilesError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                scanned = len(rels)
+        else:
+            rels = _unique(body.paths)
+            scanned = len(rels)
+        ro = {f["name"] for f in library.own_folders() if not f["writable"]}
+        planned, errors = [], []
+        for rel in rels:
+            try:
+                meta = engine.load_metadata(library.resolve(rel))
+            except (MetadataError, LibraryPathError, OSError) as exc:
+                errors.append({"path": rel, "error": library.message(exc)})
+                continue
+            changes = apply_tag_rules(meta.tags, rules)
+            if changes:
+                planned.append((rel, changes, meta.tags))
+        if body.dry_run:
+            return {
+                "changes": [{"path": rel, "old": old.get("albumartist", []), "new": c["albumartist"]} for rel, c, old in planned],
+                "errors": errors, "files": scanned,
+            }
+        undo, done = {}, []
+        with engine.batch() as wb:
+            for rel, changes, old in planned:
+                if library.in_readonly_library(rel, ro):
+                    errors.append({"path": rel, "error": "That library is read-only."})
+                    continue
+                try:
+                    meta = engine.update_tags(library.resolve(rel), changes, batch=wb)
+                except (MetadataError, LibraryPathError, OSError) as exc:
+                    errors.append({"path": rel, "error": library.message(exc)})
+                    continue
+                undo[rel] = {"before": {k: old.get(k, []) for k in changes}, "after": {k: meta.tags.get(k, []) for k in changes}}
+                done.append(rel)
+        if done or errors:
+            activity.add("edit", f"Standardized album artist on {len(done)} song{'s' if len(done) != 1 else ''}", ok=not errors,
+                         files=done, errors=errors, undo={"type": "tags", "files": undo} if undo else None,
+                         changes=[{"key": "artist name rules", "old": "", "new": f"{len(done)} song{'s' if len(done) != 1 else ''}"}])
+        lib_index.mark_dirty(done)
+        return {"changed": len(done), "errors": errors, "files": scanned}
 
     @app.get("/api/tagger-scripts")
     def tagger_scripts() -> dict:
@@ -184,27 +314,37 @@ def register(app, shared) -> None:
         lib_index.mark_dirty(done)
         return {"changed": len(done), "errors": errors, "files": len(rels)}
 
+    def _rule_and_script_changes(src: Source, rules, scripts, album: dict, session: dict) -> dict[str, list[str]]:
+        """Combined tag changes from enabled ``tag`` artist rules and tagger scripts on ``src``."""
+        rule_ch = apply_tag_rules(src.tags, rules)
+        after_src = Source(src.rel, {**src.tags, **rule_ch}, src.format, src.library, src.info) if rule_ch else src
+        script_ch = script_changes(scripts, after_src, album, session)
+        merged = {**rule_ch, **script_ch}
+        return {k: v for k, v in merged.items() if v != list(src.tags.get(k) or [])}
+
     @app.post("/api/organize/preview")
     def organize_preview(body: OrganizeIn) -> dict:
         """Where each file would go. Nothing is moved."""
         pattern, moves, sources = organize_plan(body)
         counts = {k: sum(m.status == k for m in moves) for k in ("move", "same", "keep", "lidarr", "conflict", "error")}
-        # With tagger scripts on, Organize writes what they change in the tags too (#48): say how many it touches.
+        # With tagger scripts or tag-mode artist rules on, Organize writes what they change in the tags too (#48, #70).
         scripts = enabled_scripts(scripts_file)
+        rules = [r for r in enabled_artist_rules(artist_rules_file) if r.target == "tag"]
         retag = 0
-        if scripts:
+        if scripts or rules:
             moving = {m.src for m in moves if m.status in ("move", "same")}
             albums: dict = {}
             run: dict = {}
-            retag = sum(1 for s in sources if s.rel in moving and script_changes(scripts, s, albums.setdefault(album_key(s), {}), run))
+            retag = sum(1 for s in sources if s.rel in moving and _rule_and_script_changes(s, rules, scripts, albums.setdefault(album_key(s), {}), run))
         return {"pattern": pattern, "counts": counts, "extras": sum(len(m.companions) for m in moves),
                 "retag": retag, "moves": [m.to_dict() for m in moves]}
 
     def write_script_tags(rels: list[str], errors: list) -> dict:
-        """Write what the tagger scripts that are on change in these songs (where they are now): the safe
-        write, each. Returns the undo record's files (before/after per song); problems go in ``errors``."""
+        """Write what enabled ``tag`` artist rules and tagger scripts change in these songs (where they are now):
+        the safe write, each. Returns the undo record's files (before/after per song); problems go in ``errors``."""
         scripts = enabled_scripts(scripts_file)
-        if not scripts or not rels:
+        rules = [r for r in enabled_artist_rules(artist_rules_file) if r.target == "tag"]
+        if (not scripts and not rules) or not rels:
             return {}
         undo: dict = {}
         albums: dict = {}
@@ -214,7 +354,7 @@ def register(app, shared) -> None:
                 try:
                     meta = engine.load_metadata(library.resolve(rel))
                     src = Source(rel, meta.tags, meta.format or "", "", sound_of(meta))
-                    changes = script_changes(scripts, src, albums.setdefault(album_key(src), {}), run)
+                    changes = _rule_and_script_changes(src, rules, scripts, albums.setdefault(album_key(src), {}), run)
                     changes = {k: v for k, v in changes.items() if is_tag_supported(meta.format or "", k)}
                     if not changes:
                         continue
@@ -246,8 +386,9 @@ def register(app, shared) -> None:
                 target = _name(ok[0].dst) if len(ok) == 1 else f"{len(ok)} songs"
                 message = (f"Organized {target}" if not failed else
                            f"Organized {len(ok)} of {len(results)} songs" if ok else "Couldn't organize the songs")
-            else:  # every song already in its place: only the tagger scripts changed something
-                message = f"Ran tagger scripts on {len(tag_undo)} song{'s' if len(tag_undo) != 1 else ''} while organizing"
+            else:  # every song already in its place: only the tagger scripts/rules changed something
+                what = "Ran tagger scripts" if enabled_scripts(scripts_file) else "Standardized album artist"
+                message = f"{what} on {len(tag_undo)} song{'s' if len(tag_undo) != 1 else ''} while organizing"
             changes = ([{"key": "location", "old": ok[0].src, "new": ok[0].dst}] if len(ok) == 1 else
                        [{"key": "pattern", "old": "", "new": pattern}])
             if tag_undo:
@@ -271,4 +412,5 @@ def register(app, shared) -> None:
         }
 
     shared.share(organize_apply=organize_apply, organize_preview=organize_preview, pattern_file=pattern_file,
-                 tagger_scripts=lambda: enabled_scripts(scripts_file))
+                 tagger_scripts=lambda: enabled_scripts(scripts_file),
+                 artist_rules=lambda: enabled_artist_rules(artist_rules_file))
