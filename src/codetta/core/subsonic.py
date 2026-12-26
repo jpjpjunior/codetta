@@ -256,6 +256,9 @@ class Catalog:
         self.artists: dict[str, Artist] = {}
         self._artist_seen: dict[str, set[str]] = {}
         self._all_sorted: tuple[list[Artist], list[Album], list[Song]] | None = None
+        self._aid_cache: dict[str, str] = {}
+        self._album_id_cache: dict[tuple[str, str, str, str, str], str] = {}
+        self._album_genres: dict[str, set[str]] = {}
         self.built = time.time()
         rows = list(rows)
         # A bonus song that isn't on the matched release has no release ID: it's still on the album it lies with.
@@ -272,9 +275,18 @@ class Catalog:
         self._finish()
         self._artist_seen.clear()
         self._releases.clear()
+        self._aid_cache.clear()
+        self._album_id_cache.clear()
+        self._album_genres.clear()
+
+    def _artist_id(self, name: str) -> str:
+        aid = self._aid_cache.get(name)
+        if aid is None:
+            aid = self._aid_cache[name] = artist_id(name)
+        return aid
 
     def _artist(self, name: str, mbid: str = "", sort: str = "") -> Artist:
-        aid = artist_id(name)
+        aid = self._artist_id(name)
         a = self.artists.get(aid)
         if a is None:
             a = self.artists[aid] = Artist(aid, name, mbid=mbid, sort=sort, text=sfold(name))
@@ -290,8 +302,13 @@ class Catalog:
         album_name = _first(tags, "album")
         album_artists = _all(tags, "albumartist") or _all(tags, "artist")[:1] or ["Unknown artist"]
         lead = album_artists[0]
-        album_id = album_id_of(path, tags, self._releases.get(_beside(path, tags), ""))
-        song = Song(make_id("s", path), path, track, size or 0, (mtime or 0) / 1e9, album_id, artist_id(lead), _cat=self)
+        release = self._releases.get(_beside(path, tags), "")
+        mb_album = _mbid(tags, "musicbrainz_albumid")
+        ck = (folder, album_name, lead, mb_album, release)
+        album_id = self._album_id_cache.get(ck)
+        if album_id is None:
+            album_id = self._album_id_cache[ck] = album_id_of(path, tags, release)
+        song = Song(make_id("s", path), path, track, size or 0, (mtime or 0) / 1e9, album_id, self._artist_id(lead), _cat=self)
         song.fp = fingerprint(tags, track.get("duration") or 0)
         song.added = self._added.get(path) or song.mtime
         self.songs[song.id] = song
@@ -299,6 +316,7 @@ class Catalog:
         if album is None:
             album = self.albums[album_id] = Album(album_id, album_name or (folder.rsplit("/", 1)[-1] or "Unknown album"),
                                                   " & ".join(album_artists) if len(album_artists) > 1 else lead, tags=tags)
+            self._album_genres[album_id] = set()
             for i, name in enumerate(album_artists):
                 a = self._artist(name, _mbid(tags, "musicbrainz_albumartistid", i), _first(tags, "albumartistsort") if i == 0 else "")
                 album.artist_ids.append(a.id)
@@ -309,8 +327,10 @@ class Catalog:
         album.created = max(album.created, song.added)
         album.updated = max(album.updated, song.mtime)
         album.year = album.year or _year(tags)
+        seen_genres = self._album_genres[album_id]
         for g in _split(_all(tags, "genre")):
-            if g not in album.genres:
+            if g not in seen_genres:
+                seen_genres.add(g)
                 album.genres.append(g)
         if album.cover is None and track.get("art"):
             album.cover = path
@@ -322,17 +342,24 @@ class Catalog:
                 a.appears.append(album_id)
 
     def _finish(self) -> None:
-        def order(sid: str) -> tuple:
-            t = self.songs[sid].track.get("tags") or {}
-            return (_int(_first(t, "discnumber")) or 1, _int(_first(t, "tracknumber")) or 9999, self.songs[sid].path)
+        songs = self.songs
 
+        def order(sid: str) -> tuple:
+            s = songs[sid]
+            t = s.track.get("tags") or {}
+            return (_int(_first(t, "discnumber")) or 1, _int(_first(t, "tracknumber")) or 9999, s.path)
+
+        album_sort: dict[str, tuple[int, str]] = {}
         for album in self.albums.values():
             album.songs.sort(key=order)
             album.base = self._album_base(album)
-            album.text = f"{sfold(album.name)} {sfold(album.artist)}"
+            name_fold = sfold(album.name)
+            album.text = f"{name_fold} {sfold(album.artist)}"
+            album_sort[album.id] = (album.year or 0, name_fold)
         for artist in self.artists.values():
             for ids in (artist.albums, artist.appears):
-                ids.sort(key=lambda a: (self.albums[a].year or 0, sfold(self.albums[a].name)))
+                if len(ids) > 1:
+                    ids.sort(key=album_sort.__getitem__)
 
     # --- Shapes the API sends (built once per catalogue; user details added per request) ------
 

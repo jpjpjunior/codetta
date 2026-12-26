@@ -118,6 +118,32 @@ class FolderCovers:
         found = self.for_track(rel, seen)
         return {**track, "art": found} if found else track
 
+    def batch(self):
+        """A short-lived per-request lookup that resolves each album folder at most once,
+        avoiding repeated stat() syscalls and lock acquisitions across tracks in the same folder."""
+        seen: dict[str, dict | None] = {}
+        look = self._look
+
+        def for_track(rel: str) -> dict | None:
+            folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+            if folder in seen:
+                return seen[folder]
+            found = look(folder)
+            if found is None and folder and DISC_FOLDER.match(folder.rsplit("/", 1)[-1]):
+                parent = folder.rsplit("/", 1)[0] if "/" in folder else ""
+                found = seen[parent] if parent in seen else look(parent)
+                seen[parent] = found
+            seen[folder] = found
+            return found
+
+        def fill(rel: str, track: dict) -> dict:
+            if track.get("art") or track.get("error"):
+                return track
+            found = for_track(rel)
+            return {**track, "art": found} if found else track
+
+        return for_track, fill
+
     def forget(self) -> None:
         with self._lock:
             self._seen.clear()

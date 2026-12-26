@@ -21,8 +21,8 @@ const SHOW_GENRES = 14;
 
 const mm = { slot: 1, rec: null, opts: null, token: 0, timer: 0, saved: false, el: {} };
 
-const blank = (slot) => ({ slot, name: "", decades: [], years: null, genres: [], artists: [], artist_names: [], bpm: null,
-  favour: "standard", fresh: "week", length: { songs: 50 } });
+const blank = (slot) => ({ slot, name: "", decades: [], years: null, genres: [], artists: [], artist_names: [],
+  libraries: [], exclude_libraries: [], bpm: null, favour: "standard", fresh: "week", length: { songs: 50 } });
 
 const hours = (secs) => {
   const m = Math.round(secs / 60);
@@ -75,6 +75,43 @@ function draw() {
   const r = mm.rec, o = mm.opts, el = mm.el;
   el.name = h("input", { type: "text", maxlength: 60, value: r.name, placeholder: tr("Custom Mix {n}", { n: mm.slot }), autocomplete: "off",
     "aria-label": "Name", oninput: () => { r.name = el.name.value; refresh(); } });
+
+  // Libraries: include or exclude specific mounted libraries (shown when multiple libraries exist).
+  let libGroup = null;
+  if (o.libraries?.length) {
+    let libMode = r.libraries.length ? "include" : r.exclude_libraries.length ? "exclude" : "all";
+    el.libs = h("div", { class: "mm-chips" });
+    const libNote = h("p", { class: "hint" });
+    const paintLibs = () => {
+      el.libs.hidden = libMode === "all";
+      libNote.textContent = libMode === "include"
+        ? tr("Include only songs from the selected libraries.")
+        : libMode === "exclude"
+          ? tr("Leave out songs from the selected libraries.")
+          : tr("Uses songs from every mounted library.");
+      if (libMode === "all") { setKids(el.libs); return; }
+      const list = libMode === "include" ? r.libraries : r.exclude_libraries;
+      setKids(el.libs, o.libraries.map((lib) => {
+        const c = chip(lib.name, lib.count, list.includes(lib.name), () => {
+          toggleItem(list, lib.name);
+          paintLibs();
+          refresh();
+        }, { translate: "no" });
+        if (!lib.writable) c.title = tr("Read-only library");
+        return c;
+      }));
+    };
+    const libSeg = seg("Libraries", [["all", "All"], ["include", "Only these"], ["exclude", "Exclude"]], libMode, (mode) => {
+      libMode = mode;
+      if (mode === "all") { r.libraries = []; r.exclude_libraries = []; }
+      else if (mode === "include") { r.exclude_libraries = []; }
+      else { r.libraries = []; }
+      paintLibs();
+      refresh();
+    });
+    paintLibs();
+    libGroup = group("Libraries", libSeg, el.libs, libNote);
+  }
 
   // Era: decades, or exact years.
   el.decades = h("div", { class: "mm-chips" });
@@ -168,6 +205,7 @@ function draw() {
   const choices = h("div", { class: "mm-choices" },
     h("label", { class: "field" }, h("span", { class: "field-label" }, "Name"), el.name,
       h("span", { class: "hint" }, "Music apps show it by this name.")),
+    libGroup,
     group("Era", el.decades, years),
     group("Genres", el.genreQ, el.genres),
     group("Artists", el.artistQ, el.hits, el.artists),

@@ -4095,6 +4095,17 @@
   "Stream quality": "Calidad de transmisión",
   "Stream quality: {mode}.": "Calidad de transmisión: {mode}.",
   "Timing": "Tiempo",
-  "Vocal": "Voz"
+  "Vocal": "Voz",
+  "Bit depth": "Profundidad de bits",
+  "Exclude": "Excluir",
+  "Filter by format or bit depth": "Filtrar por formato o profundidad de bits",
+  "Filter by library": "Filtrar por biblioteca",
+  "Find missing metadata": "Buscar metadatos que faltan",
+  "Include only songs from the selected libraries.": "Incluye solo canciones de las bibliotecas seleccionadas.",
+  "Leave out songs from the selected libraries.": "Deja fuera las canciones de las bibliotecas seleccionadas.",
+  "Missing": "Falta",
+  "Only these": "Solo estas",
+  "Unmatched": "Sin emparejar",
+  "Uses songs from every mounted library.": "Usa canciones de todas las bibliotecas montadas."
  }
 }

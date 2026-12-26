@@ -11,7 +11,7 @@ import time
 from collections import Counter
 from typing import Literal
 
-from fastapi import HTTPException, Query, Response
+from fastapi import HTTPException, Query, Request, Response
 
 from codetta.core.library import LibraryPathError
 from codetta.core.lastfm import HEX32, LastfmApp, LastfmError, LastfmScrobbler
@@ -1138,8 +1138,11 @@ def register(app, shared) -> None:
                     spelled.setdefault(k, Counter())[g] += 1
         genres = sorted(({"name": c.most_common(1)[0][0], "count": sum(c.values())} for c in spelled.values()),
                         key=lambda g: (-g["count"], sfold(g["name"])))
+        own = shared.library.own_folders()
+        lib_counts = Counter(s.path.split("/", 1)[0] for s in songs if "/" in s.path) if own else Counter()
+        libraries = [{"name": f["name"], "writable": bool(f["writable"]), "count": lib_counts[f["name"]]} for f in own]
         return {"total": len(songs), "decades": [[d, n] for d, n in sorted(decades.items())], "genres": genres[:500],
-                "bpm": sum(1 for s in songs if s.bpm), "slots": mixes_mod.CUSTOM_SLOTS}
+                "libraries": libraries, "bpm": sum(1 for s in songs if s.bpm), "slots": mixes_mod.CUSTOM_SLOTS}
 
     @app.post("/api/mixes/preview")
     def preview_custom_mix(body: CustomMixIn) -> dict:
@@ -1181,14 +1184,25 @@ def register(app, shared) -> None:
         return get_custom_mixes()
 
     @app.get("/api/yours")
-    def yours(view: str = Query("", max_length=20), id: int = Query(0, ge=0),
+    def yours(request: Request, response: Response,
+              view: str = Query("", max_length=20), id: int = Query(0, ge=0),
               genre: str = Query("", max_length=300), album: str = Query("", max_length=2000),
-              sort: Literal["artist", "title", "added", "released", "played"] = "artist", turned: bool = False) -> dict:
+              sort: Literal["artist", "title", "added", "released", "played"] = "artist", turned: bool = False):
         """Your music: the overview (counts and playlists), or one list as tracks: "starred",
         "most" (played), "recent" (played), "playlist" (``id``), "genres", one "genre" (``genre``),
         or one "album" (``album``, its ID): its songs in order, with audio quality badges.
         "albums" and "songs" come sorted by ``sort`` (``turned``: the other way round)."""
         shared.require_library()
+        if view == "albums":
+            if sort != "played":
+                etag = f'W/"albums-{shared.lib_index.version}-{sort}-{int(turned)}"'
+                if request.headers.get("if-none-match") == etag:
+                    return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+                response.headers["ETag"] = etag
+                response.headers["Cache-Control"] = "no-cache"
+            lib = library_now()
+            play_counts = {p: m.plays for p, m in listening.marks().get("s", {}).items() if m.plays} if sort == "played" else {}
+            return {"name": "Albums", "albums": sort_albums(lib["albums"], sort, turned, shared.music_catalog.get(), play_counts) if lib["albums"] else [], "tracks": []}
         songs = listening.marks().get("s", {})
 
         def counts() -> dict[str, int]:
@@ -1214,7 +1228,7 @@ def register(app, shared) -> None:
             return {**mix_summary(m, cat), "tracks": tracks,
                     "total": len(have), "plays": {t["path"]: songs[t["path"]].plays for t in tracks if t["path"] in songs},
                     "starred": [t["path"] for t in tracks if t["path"] in songs and songs[t["path"]].starred]}
-        if view in ("", "albums", "songs", "genres", "genre"):
+        if view in ("", "songs", "genres", "genre"):
             lib = library_now()
             if view == "":
                 # Recently added: when files arrived (a tag edit doesn't count). Recently updated: last changed.
@@ -1229,8 +1243,6 @@ def register(app, shared) -> None:
                         "genres": len(lib["genres"]), "top_genres": genres_with_plays(lib, covers=1),
                         "mixes": mixes_for_page(), "make_mix": make_mix_room(),
                         "wrapped": wrapped_teaser()}
-            if view == "albums":
-                return {"name": "Albums", "albums": sort_albums(lib["albums"], sort, turned, shared.music_catalog.get(), counts()) if lib["albums"] else [], "tracks": []}
             if view == "genres":
                 return {"name": "Genres", "genres": genres_with_plays(lib), "tracks": []}
             if view == "genre":
