@@ -26,6 +26,11 @@ def song_infos(cat) -> dict[str, SongInfo]:
     from codetta.core.subsonic import _all, _first, _split
     from codetta.core.suggest import credit_names
 
+    cover_hashes: dict[str, str] = {}
+    for aid, album in cat.albums.items():
+        if album.cover:
+            first = next((cat.songs[x] for x in album.songs if cat.songs[x].path == album.cover), None)
+            cover_hashes[aid] = ((first.track.get("art") or {}).get("hash") or "") if first else ""
     out: dict[str, SongInfo] = {}
     for s in cat.songs.values():
         tags = s.track.get("tags") or {}
@@ -36,10 +41,6 @@ def song_infos(cat) -> dict[str, SongInfo]:
             for n in (parts[:-1] if len(parts) > 1 else parts):  # each name, not the whole "A & B" again
                 if n and n not in names:
                     names.append(n)
-        cover_hash = ""
-        if album and album.cover:
-            first = next((cat.songs[x] for x in album.songs if cat.songs[x].path == album.cover), None)
-            cover_hash = ((first.track.get("art") or {}).get("hash") or "") if first else ""
         out[s.path] = SongInfo(
             title=_first(tags, "title") or s.path.rsplit("/", 1)[-1].rsplit(".", 1)[0],
             artists=tuple(names) or ("Unknown artist",),
@@ -47,7 +48,7 @@ def song_infos(cat) -> dict[str, SongInfo]:
             album_artist=album.artist if album else "",
             genres=tuple(_split(_all(tags, "genre"))),  # "Rap, Hip-Hop" in one tag is two genres, as everywhere else
             duration=float(s.track.get("duration") or 0), cover=album.cover if album and album.cover else "",
-            cover_hash=cover_hash)
+            cover_hash=cover_hashes.get(s.album_id, ""))
     return out
 
 
@@ -122,7 +123,7 @@ def register(app, shared) -> None:
         if year is None or (not always and shared.listening.pref("wrapped_hidden", None) == year):
             return None
         start = datetime(year, 1, 1, tzinfo=wrapped_mod.zone(tz)).timestamp()
-        if len(shared.listening.play_history(since=start, until=t)) < wrapped_mod.MIN_PLAYS:
+        if shared.listening.play_count(since=start, until=t) < wrapped_mod.MIN_PLAYS:
             return None
         return {"year": year, "preview": year in wrapped_mod.PREVIEW_YEARS, "open_until": wrapped_mod.open_until(year).isoformat()}
 

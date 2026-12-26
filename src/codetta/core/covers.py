@@ -54,6 +54,7 @@ class CoverCache:
         self.folder = folder
         self.max_bytes = max_bytes
         self._lock = threading.Lock()
+        self._inflight: dict[tuple[str, int], threading.Event] = {}
         self._writes = 0
         self._pruning = False
 
@@ -76,18 +77,38 @@ class CoverCache:
             return None
 
     def get(self, data: bytes, key: str, size: int | None) -> tuple[bytes, bool]:
-        """(bytes, resized). ``key`` identifies the source (path + modification time)."""
+        """(bytes, resized). ``key`` identifies the source (art hash or path + modification time)."""
         if not size or size <= 0 or size >= MAX_SIZE:
             return data, False
         cached = self.cached(key, size)
         if cached is not None:
             return cached, True
-        path = self._path(key, size)
-        small = resize(data, size)
-        if small is None:
-            return data, False
-        self._store(path, small)
-        return small, True
+        slot = (key, size)
+        while True:
+            with self._lock:
+                waiter = self._inflight.get(slot)
+                if waiter is None:
+                    done = threading.Event()
+                    self._inflight[slot] = done
+                    break
+            waiter.wait()
+            cached = self.cached(key, size)
+            if cached is not None:
+                return cached, True
+        try:
+            cached = self.cached(key, size)
+            if cached is not None:
+                return cached, True
+            path = self._path(key, size)
+            small = resize(data, size)
+            if small is None:
+                return data, False
+            self._store(path, small)
+            return small, True
+        finally:
+            with self._lock:
+                self._inflight.pop(slot, None)
+            done.set()
 
     def _store(self, path: Path, data: bytes) -> None:
         try:

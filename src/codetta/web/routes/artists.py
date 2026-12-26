@@ -290,28 +290,34 @@ def register(app, shared) -> None:
         if folder not in folders.values():
             raise HTTPException(404, "Not an artist folder")
         folder_name = folder.rsplit("/", 1)[-1]
-        # A look at the albums: one file from each of the first few subfolders.
+        # A look at the albums: one file from each of the first few subfolders (from the index when known).
         names, ids, albums = Counter(), Counter(), []
         credits = []  # per file: (album artists named one by one, its MusicBrainz album-artist IDs)
         matched = False  # any album here identified
         try:
+            sample_files: list[str] = []
             for sub in library.list_folder(folder).folders[:12]:
                 listing = library.list_folder(sub)
                 files = listing.files[:1] or (library.list_folder(listing.folders[0]).files[:1] if listing.folders else [])  # CD1/
-                for rel in files:
+                sample_files.extend(files)
+            known = lib_index.stored(sample_files) if sample_files else {}
+            for rel in sample_files:
+                if rel in known:
+                    tags = known[rel][2].get("tags") or {}
+                else:
                     try:
                         tags = engine.load_metadata(library.resolve(rel)).tags
                     except (MetadataError, LibraryPathError, OSError):
                         continue
-                    for n in (tags.get("albumartist") or tags.get("artist") or [])[:1]:
-                        names[n] += 1
-                    for i in (tags.get("musicbrainz_albumartistid") or [])[:1]:
-                        ids[i] += 1
-                    albums += (tags.get("album") or [])[:1]
-                    matched = matched or identified(tags)
-                    if sfold((tags.get("albumartist") or tags.get("artist") or [""])[0]) == sfold(folder_name):
-                        credits.append(([v for v in tags.get("albumartists") or [] if v.strip()],
-                                        [i for i in tags.get("musicbrainz_albumartistid") or [] if len(i) == 36]))
+                for n in (tags.get("albumartist") or tags.get("artist") or [])[:1]:
+                    names[n] += 1
+                for i in (tags.get("musicbrainz_albumartistid") or [])[:1]:
+                    ids[i] += 1
+                albums += (tags.get("album") or [])[:1]
+                matched = matched or identified(tags)
+                if sfold((tags.get("albumartist") or tags.get("artist") or [""])[0]) == sfold(folder_name):
+                    credits.append(([v for v in tags.get("albumartists") or [] if v.strip()],
+                                    [i for i in tags.get("musicbrainz_albumartistid") or [] if len(i) == 36]))
         except (LibraryPathError, OSError):
             pass
         top = names.most_common(1)[0][0] if names else ""

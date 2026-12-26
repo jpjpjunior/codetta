@@ -16,9 +16,9 @@ if [ "$(id -u)" = "0" ]; then
     # The config folder (account, presets, activity log) must belong to the
     # user Codetta runs as. Your music folder is never touched here.
     # Only when something in it belongs to someone else (a file made by root through
-    # `docker exec`, say, at any depth): looking stops at the first one and only reads, so
-    # a restart doesn't rewrite the owner of thousands of cached thumbnails every time.
-    if find "$CONFIG" \( ! -user "$PUID" -o ! -group "$PGID" \) -print -quit 2>/dev/null | grep -q .; then
+    # `docker exec`, say, at any depth): prune large thumbnail/media cache folders whose
+    # own owner already matches so restarts don't walk tens of thousands of cached files.
+    if find "$CONFIG" \( -path "$CONFIG/cover-cache" -o -path "$CONFIG/undo-art" -o -path "$CONFIG/artist-art" -o -path "$CONFIG/motion-covers" -o -path "$CONFIG/mix-covers" \) -user "$PUID" -group "$PGID" -prune -o \( ! -user "$PUID" -o ! -group "$PGID" \) -print -quit 2>/dev/null | grep -q .; then
         if ! chown -R "$PUID:$PGID" "$CONFIG" 2>/dev/null; then
             echo "codetta: warning: couldn't change the owner of $CONFIG to $PUID:$PGID" >&2
         fi
