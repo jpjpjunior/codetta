@@ -713,3 +713,112 @@ def test_now_playing_includes_codettas_own_player(client, monkeypatch):
     save(1, playing=True)
     clock[0] += 120  # the tab was closed
     assert now() == []
+
+
+def test_mounted_libraries_are_music_folders_and_indexes_filter_by_id(tmp_path, monkeypatch):
+    """Each mounted library gets a stable ID derived from its name ("Music" is always 1),
+    and musicFolderId filters getIndexes, getArtists, getAlbumList2, search3, getRandomSongs,
+    getStarred2, and getSongsByGenre."""
+    import os
+    import shutil
+    from codetta.core.engine import MetadataEngine
+    from tests.conftest import FIXTURES_DIR
+
+    music, config = tmp_path / "music", tmp_path / "config"
+    lib1, lib2 = music / "Library One", music / "Library Two"
+    engine = MetadataEngine()
+    for base, artist, album_tag in ((lib1, "Ana Lund", "First Light"), (lib2, "Bo Reyes", "Night Bus")):
+        d = base / artist / album_tag
+        d.mkdir(parents=True)
+        shutil.copy2(FIXTURES_DIR / "sample.flac", d / "01.flac")
+        engine.update_tags(d / "01.flac", {
+            "title": f"{artist} Song", "artist": artist, "albumartist": artist,
+            "album": album_tag, "genre": "Electronic", "tracknumber": "1/1", "discnumber": None,
+        })
+
+    real_ismount = os.path.ismount
+    mounts = {os.path.abspath(lib1), os.path.abspath(lib2)}
+    monkeypatch.setattr(os.path, "ismount", lambda p: os.path.abspath(os.fspath(p)) in mounts or real_ismount(p))
+
+    def index_map(body, key="indexes"):
+        return {g["name"]: [a["name"] for a in g["artist"]] for g in body[key]["index"]}
+
+    with TestClient(create_app(Settings(music_dir=music, config_dir=config, auth=False))) as c:
+        for _ in range(200):
+            if c.get("/api/yours").json().get("songs") == 2:
+                break
+            time.sleep(0.05)
+        pw = turn_on(c)
+
+        _, mf = call(c, "getMusicFolders", pw)
+        folders = mf["musicFolders"]["musicFolder"]
+        assert [f["name"] for f in folders] == ["Library One", "Library Two"]
+        id1, id2 = folders[0]["id"], folders[1]["id"]
+        assert id1 > 1 and id2 > 1 and id1 != id2
+        _, usr = call(c, "getUser", pw)
+        assert usr["user"]["folder"] == [id1, id2]
+
+        # getIndexes
+        _, all_idx = call(c, "getIndexes", pw)
+        assert index_map(all_idx) == {"A": ["Ana Lund"], "B": ["Bo Reyes"]}
+        _, one_idx = call(c, "getIndexes", pw, musicFolderId=id1)
+        assert index_map(one_idx) == {"A": ["Ana Lund"]}
+        ana_dir_id = one_idx["indexes"]["index"][0]["artist"][0]["id"]
+        _, dir_body = call(c, "getMusicDirectory", pw, id=ana_dir_id)
+        assert [child["title"] for child in dir_body["directory"]["child"]] == ["First Light"]
+        _, two_idx = call(c, "getIndexes", pw, musicFolderId=id2)
+        assert index_map(two_idx) == {"B": ["Bo Reyes"]}
+        _, missing = call(c, "getIndexes", pw, musicFolderId=99)
+        assert missing["status"] == "failed" and missing["error"]["code"] == 70
+
+        # getArtists
+        _, ar1 = call(c, "getArtists", pw, musicFolderId=id1)
+        assert index_map(ar1, "artists") == {"A": ["Ana Lund"]}
+        _, ar2 = call(c, "getArtists", pw, musicFolderId=id2)
+        assert index_map(ar2, "artists") == {"B": ["Bo Reyes"]}
+
+        # getAlbumList2
+        _, al1 = call(c, "getAlbumList2", pw, type="alphabeticalByName", musicFolderId=id1)
+        assert [a["name"] for a in al1["albumList2"]["album"]] == ["First Light"]
+        _, al2 = call(c, "getAlbumList2", pw, type="alphabeticalByName", musicFolderId=id2)
+        assert [a["name"] for a in al2["albumList2"]["album"]] == ["Night Bus"]
+
+        # search3
+        _, sr1 = call(c, "search3", pw, query="Song", musicFolderId=id1)
+        assert [s["title"] for s in sr1["searchResult3"]["song"]] == ["Ana Lund Song"]
+        _, sr2 = call(c, "search3", pw, query="Song", musicFolderId=id2)
+        assert [s["title"] for s in sr2["searchResult3"]["song"]] == ["Bo Reyes Song"]
+
+        # getRandomSongs & getSongsByGenre
+        _, rnd1 = call(c, "getRandomSongs", pw, size=10, musicFolderId=id1)
+        assert [s["title"] for s in rnd1["randomSongs"]["song"]] == ["Ana Lund Song"]
+        _, gen2 = call(c, "getSongsByGenre", pw, genre="Electronic", musicFolderId=id2)
+        assert [s["title"] for s in gen2["songsByGenre"]["song"]] == ["Bo Reyes Song"]
+
+        # getStarred2: star both songs, albums, and artists, then filter by musicFolderId
+        all_sr = call(c, "search3", pw, query="")[1]["searchResult3"]
+        for s in all_sr["song"]:
+            call(c, "star", pw, id=s["id"])
+        for a in all_sr["album"]:
+            call(c, "star", pw, albumId=a["id"])
+        for r in all_sr["artist"]:
+            call(c, "star", pw, artistId=r["id"])
+        _, st1 = call(c, "getStarred2", pw, musicFolderId=id1)
+        assert [r["name"] for r in st1["starred2"]["artist"]] == ["Ana Lund"]
+        assert [a["name"] for a in st1["starred2"]["album"]] == ["First Light"]
+        assert [s["title"] for s in st1["starred2"]["song"]] == ["Ana Lund Song"]
+        _, st2 = call(c, "getStarred2", pw, musicFolderId=id2)
+        assert [r["name"] for r in st2["starred2"]["artist"]] == ["Bo Reyes"]
+        assert [a["name"] for a in st2["starred2"]["album"]] == ["Night Bus"]
+        assert [s["title"] for s in st2["starred2"]["song"]] == ["Bo Reyes Song"]
+
+        # Mixed layout: adding a loose folder at /music root adds "Music" as ID 1 WITHOUT shifting id1/id2!
+        (music / "Cara Diaz").mkdir()
+        _, mixed_mf = call(c, "getMusicFolders", pw)
+        assert mixed_mf["musicFolders"]["musicFolder"] == [
+            {"id": 1, "name": "Music"},
+            {"id": id1, "name": "Library One"},
+            {"id": id2, "name": "Library Two"},
+        ]
+        _, loose_idx = call(c, "getIndexes", pw, musicFolderId=1)
+        assert index_map(loose_idx) == {"C": ["Cara Diaz"]}
