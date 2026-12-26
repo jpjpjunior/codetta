@@ -717,8 +717,9 @@ def test_now_playing_includes_codettas_own_player(client, monkeypatch):
 
 def test_mounted_libraries_are_music_folders_and_indexes_filter_by_id(tmp_path, monkeypatch):
     """Each mounted library gets a stable ID derived from its name ("Music" is always 1),
-    and musicFolderId filters getIndexes, getArtists, getAlbumList2, search3, getRandomSongs,
-    getStarred2, and getSongsByGenre."""
+    musicFolderId=1 means everything when there are no loose folders, and musicFolderId filters
+    getIndexes, getArtists, getAlbumList2, search3, getRandomSongs, getStarred2, and getSongsByGenre
+    (including guest-only artists)."""
     import os
     import shutil
     from codetta.core.engine import MetadataEngine
@@ -727,12 +728,15 @@ def test_mounted_libraries_are_music_folders_and_indexes_filter_by_id(tmp_path, 
     music, config = tmp_path / "music", tmp_path / "config"
     lib1, lib2 = music / "Library One", music / "Library Two"
     engine = MetadataEngine()
-    for base, artist, album_tag in ((lib1, "Ana Lund", "First Light"), (lib2, "Bo Reyes", "Night Bus")):
+    for base, artist, track_artists, album_tag in (
+        (lib1, "Ana Lund", ["Ana Lund", "Guest Star"], "First Light"),
+        (lib2, "Bo Reyes", ["Bo Reyes"], "Night Bus"),
+    ):
         d = base / artist / album_tag
         d.mkdir(parents=True)
         shutil.copy2(FIXTURES_DIR / "sample.flac", d / "01.flac")
         engine.update_tags(d / "01.flac", {
-            "title": f"{artist} Song", "artist": artist, "albumartist": artist,
+            "title": f"{artist} Song", "artist": track_artists, "albumartist": artist,
             "album": album_tag, "genre": "Electronic", "tracknumber": "1/1", "discnumber": None,
         })
 
@@ -757,6 +761,16 @@ def test_mounted_libraries_are_music_folders_and_indexes_filter_by_id(tmp_path, 
         assert id1 > 1 and id2 > 1 and id1 != id2
         _, usr = call(c, "getUser", pw)
         assert usr["user"]["folder"] == [id1, id2]
+
+        # Backwards compatibility: existing apps with musicFolderId=1 saved get everything when no loose folders exist
+        _, compat_idx = call(c, "getIndexes", pw, musicFolderId=1)
+        assert index_map(compat_idx) == {"A": ["Ana Lund"], "B": ["Bo Reyes"]}
+        _, compat_ar = call(c, "getArtists", pw, musicFolderId=1)
+        assert index_map(compat_ar, "artists") == {"A": ["Ana Lund"], "B": ["Bo Reyes"]}
+        _, compat_al = call(c, "getAlbumList2", pw, type="alphabeticalByName", musicFolderId=1)
+        assert [a["name"] for a in compat_al["albumList2"]["album"]] == ["First Light", "Night Bus"]
+        _, compat_sr = call(c, "search3", pw, query="", musicFolderId=1)
+        assert [r["name"] for r in compat_sr["searchResult3"]["artist"]] == ["Ana Lund", "Bo Reyes", "Guest Star"]
 
         # getIndexes
         _, all_idx = call(c, "getIndexes", pw)
@@ -783,11 +797,15 @@ def test_mounted_libraries_are_music_folders_and_indexes_filter_by_id(tmp_path, 
         _, al2 = call(c, "getAlbumList2", pw, type="alphabeticalByName", musicFolderId=id2)
         assert [a["name"] for a in al2["albumList2"]["album"]] == ["Night Bus"]
 
-        # search3
+        # search3 (including guest-only artist on Library One)
         _, sr1 = call(c, "search3", pw, query="Song", musicFolderId=id1)
         assert [s["title"] for s in sr1["searchResult3"]["song"]] == ["Ana Lund Song"]
         _, sr2 = call(c, "search3", pw, query="Song", musicFolderId=id2)
         assert [s["title"] for s in sr2["searchResult3"]["song"]] == ["Bo Reyes Song"]
+        _, sr1_all = call(c, "search3", pw, query="", musicFolderId=id1)
+        assert [r["name"] for r in sr1_all["searchResult3"]["artist"]] == ["Ana Lund", "Guest Star"]
+        _, sr2_all = call(c, "search3", pw, query="", musicFolderId=id2)
+        assert [r["name"] for r in sr2_all["searchResult3"]["artist"]] == ["Bo Reyes"]
 
         # getRandomSongs & getSongsByGenre
         _, rnd1 = call(c, "getRandomSongs", pw, size=10, musicFolderId=id1)
@@ -795,7 +813,7 @@ def test_mounted_libraries_are_music_folders_and_indexes_filter_by_id(tmp_path, 
         _, gen2 = call(c, "getSongsByGenre", pw, genre="Electronic", musicFolderId=id2)
         assert [s["title"] for s in gen2["songsByGenre"]["song"]] == ["Bo Reyes Song"]
 
-        # getStarred2: star both songs, albums, and artists, then filter by musicFolderId
+        # getStarred2: star songs, albums, and artists (including guest-only artist), then filter by musicFolderId
         all_sr = call(c, "search3", pw, query="")[1]["searchResult3"]
         for s in all_sr["song"]:
             call(c, "star", pw, id=s["id"])
@@ -804,13 +822,15 @@ def test_mounted_libraries_are_music_folders_and_indexes_filter_by_id(tmp_path, 
         for r in all_sr["artist"]:
             call(c, "star", pw, artistId=r["id"])
         _, st1 = call(c, "getStarred2", pw, musicFolderId=id1)
-        assert [r["name"] for r in st1["starred2"]["artist"]] == ["Ana Lund"]
+        assert sorted(r["name"] for r in st1["starred2"]["artist"]) == ["Ana Lund", "Guest Star"]
         assert [a["name"] for a in st1["starred2"]["album"]] == ["First Light"]
         assert [s["title"] for s in st1["starred2"]["song"]] == ["Ana Lund Song"]
         _, st2 = call(c, "getStarred2", pw, musicFolderId=id2)
         assert [r["name"] for r in st2["starred2"]["artist"]] == ["Bo Reyes"]
         assert [a["name"] for a in st2["starred2"]["album"]] == ["Night Bus"]
         assert [s["title"] for s in st2["starred2"]["song"]] == ["Bo Reyes Song"]
+        _, st_compat = call(c, "getStarred2", pw, musicFolderId=1)
+        assert sorted(r["name"] for r in st_compat["starred2"]["artist"]) == ["Ana Lund", "Bo Reyes", "Guest Star"]
 
         # Mixed layout: adding a loose folder at /music root adds "Music" as ID 1 WITHOUT shifting id1/id2!
         (music / "Cara Diaz").mkdir()

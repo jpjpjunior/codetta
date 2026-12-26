@@ -648,6 +648,8 @@ def register(app, shared) -> None:
                 raise SubsonicError(NOT_FOUND, "Music folder not found") from None
             chosen = next((rel for fid, _, rel in folders if fid == want_id), None)
             if chosen is None:
+                if want_id == 1:  # existing clients may still have the old single-folder ID 1 saved
+                    return None, set()
                 raise SubsonicError(NOT_FOUND, "Music folder not found")
             return chosen, {rel for _, _, rel in folders if rel}
 
@@ -854,9 +856,8 @@ def register(app, shared) -> None:
             return any(sid in cat.songs and path_in_scope(cat.songs[sid].path, scope, own_set) for sid in a.songs)
 
         def artist_in_scope(r, scope: str, own_set: set[str], *, include_appears: bool = False) -> bool:
-            if any(aid in cat.albums and album_in_scope(cat.albums[aid], scope, own_set) for aid in r.albums):
-                return True
-            return include_appears and any(sid in cat.songs and path_in_scope(cat.songs[sid].path, scope, own_set) for sid in r.appears)
+            aids = (*r.albums, *r.appears) if include_appears else r.albums
+            return any(aid in cat.albums and album_in_scope(cat.albums[aid], scope, own_set) for aid in aids)
 
         marks = listening.marks()
         if m == "getMusicDirectory":
