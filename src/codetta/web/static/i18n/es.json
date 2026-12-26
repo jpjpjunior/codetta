@@ -168,6 +168,10 @@
   "problem": [
    "problema",
    "problemas"
+  ],
+  "rule": [
+   "regla",
+   "reglas"
   ]
  },
  "strings": {
@@ -4027,6 +4031,28 @@
   "{n} files can't be read": "{n} archivos no se pueden leer",
   "Shovel the player": "Quitar la nieve del reproductor",
   "Let it settle": "Que cuaje",
-  "Snow on the player": "Nieve en el reproductor"
+  "Snow on the player": "Nieve en el reproductor",
+  "Artist name rules": "Reglas de nombres de artistas",
+  "Run artist rules": "Ejecutar reglas de artistas",
+  "Add rule": "Añadir regla",
+  "Find similar artists": "Buscar artistas similares",
+  "Import Picard script": "Importar script de Picard",
+  "Apply to library": "Aplicar a la biblioteca",
+  "Tag & folder": "Etiqueta y carpeta",
+  "Folder only": "Solo carpeta",
+  "Starts with": "Empieza con",
+  "Exact": "Exacto",
+  "Regex": "Expresión regular",
+  "Found {items} to tidy": "Se encontraron {items} para ordenar",
+  "Added {items}. Save to keep them.": "Se añadieron {items}. Guarda para conservarlas.",
+  "Imported {items} ({skipped} skipped). Save to keep them.": "Se importaron {items} ({skipped} omitidas). Guarda para conservarlas.",
+  "Imported {items}. Save to keep them.": "Se importaron {items}. Guarda para conservarlas.",
+  "Import Picard artist script": "Importar script de artistas de Picard",
+  "Import rules": "Importar reglas",
+  "No similar album artists found in your library.": "No se encontraron artistas de álbum similares en tu biblioteca.",
+  "Your artist name rules change nothing here.": "Tus reglas de nombres de artistas no cambian nada aquí.",
+  "All of those rules are already in your list.": "Todas esas reglas ya están en tu lista.",
+  "Spelling variant": "Variante de escritura",
+  "Group with base artist": "Agrupar con el artista base"
  }
 }

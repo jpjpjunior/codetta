@@ -609,6 +609,188 @@ export async function patternSettings() {
     h("div", { class: "set-actions" }, reset, save));
 }
 
+// ---- Artist name rules (issue #70) --------------------------------------------------------------------
+
+const RULE_MODES = [
+  ["contains", "Contains"],
+  ["starts", "Starts with"],
+  ["exact", "Exact"],
+  ["regex", "Regex"],
+];
+
+const RULE_TARGETS = [
+  ["tag", "Tag & folder"],
+  ["folder", "Folder only"],
+];
+
+/** Settings → Library → Artist name rules: standardize Album Artist names without scripting. */
+export async function artistRuleSettings() {
+  let rules;
+  try { rules = (await api("GET", "/api/artist-rules")).rules; } catch (err) { return h("p", { class: "error-box" }, err.message); }
+  const list = h("div", { class: "arule-list" });
+  const suggestBox = h("div", { class: "arule-suggest-box", hidden: true });
+  const save = h("button", { class: "btn primary", type: "button", disabled: true }, "Save");
+  const applyLib = h("button", { class: "btn", type: "button", title: "Preview and apply enabled “Tag & folder” rules across your whole library" }, "Apply to library");
+  const syncApply = () => {
+    const hasTag = rules.some((r) => r.on && r.target === "tag" && r.match.trim() && r.replace.trim());
+    applyLib.disabled = !hasTag || !save.disabled;
+  };
+  const dirty = () => { save.disabled = false; syncApply(); };
+
+  const ruleKey = (r) => `${r.mode}\0${r.match.trim().toLowerCase()}\0${r.replace.trim().toLowerCase()}\0${r.target}`;
+  const addRule = (r) => {
+    const existing = new Set(rules.map(ruleKey));
+    const item = { match: r.match || "", replace: r.replace || "", mode: r.mode || "contains", target: r.target || "tag", on: r.on !== false };
+    if (item.match && existing.has(ruleKey(item))) return false;
+    rules.push(item);
+    return true;
+  };
+
+  const selectOf = (opts, val, label, cls, onChange) => h("select", { class: cls, "aria-label": label, onchange: (e) => onChange(e.target.value) },
+    opts.map(([v, text]) => h("option", { value: v, selected: v === val }, text)));
+
+  const draw = () => {
+    setKids(list, rules.length ? rules.map((it, i) => {
+      const mode = selectOf(RULE_MODES, it.mode, "Match mode", "arule-mode", (v) => { it.mode = v; dirty(); });
+      const match = h("input", { type: "text", class: "arule-match", value: it.match, placeholder: "Bob Seger or .38 Special",
+        "aria-label": "Match album artist", maxlength: "200", dir: "auto",
+        oninput: (e) => { it.match = e.target.value; dirty(); } });
+      const rep = h("input", { type: "text", class: "arule-replace", value: it.replace, placeholder: "Standardized name",
+        "aria-label": "Replace with", maxlength: "200", dir: "auto",
+        oninput: (e) => { it.replace = e.target.value; dirty(); } });
+      const target = selectOf(RULE_TARGETS, it.target, "Apply to", "arule-target", (v) => { it.target = v; dirty(); });
+      const on = h("input", { type: "checkbox", role: "switch", checked: it.on, "aria-label": `Enable rule ${i + 1}`,
+        onchange: (e) => { it.on = e.target.checked; dirty(); } });
+      return h("div", { class: "arule-item" },
+        h("div", { class: "arule-fields" }, mode, match, h("span", { class: "arule-arrow", "aria-hidden": "true" }, "→"), rep),
+        h("div", { class: "arule-controls" }, target, h("label", { class: "tagger-on", title: "On" }, on),
+          h("button", { class: "icon-btn", type: "button", "aria-label": "Remove this rule", title: "Remove",
+            onclick: () => { rules.splice(i, 1); draw(); dirty(); } }, icon("trash"))));
+    }) : h("p", { class: "hint" }, "None yet. Add a rule, find similar artists in your library, or import a Picard script."));
+    syncApply();
+  };
+  draw();
+
+  const add = h("button", { class: "btn", type: "button", onclick: () => {
+    rules.push({ match: "", replace: "", mode: "contains", target: "tag", on: true });
+    draw(); dirty();
+    list.lastChild?.querySelector(".arule-match")?.focus();
+  } }, icon("plus"), "Add rule");
+
+  const suggestBtn = h("button", { class: "btn", type: "button" }, icon("spark"), "Find similar artists");
+  suggestBtn.addEventListener("click", async () => {
+    suggestBtn.disabled = true;
+    try {
+      const d = await api("GET", "/api/artist-rules/suggest");
+      const items = d.suggestions || [];
+      if (!items.length) {
+        suggestBox.hidden = true;
+        toast("No similar album artists found in your library.");
+        return;
+      }
+      const renderSuggestions = () => {
+        if (!items.length) { suggestBox.hidden = true; return; }
+        setKids(suggestBox,
+          h("div", { class: "arule-suggest-head" },
+            h("strong", {}, tr("Found {items} to tidy", { items: plural(items.length, "rule") })),
+            h("div", { class: "arule-suggest-acts" },
+              h("button", { class: "btn small", type: "button", onclick: () => {
+                let added = 0;
+                for (const s of items) { if (addRule(s)) added++; }
+                items.length = 0;
+                suggestBox.hidden = true;
+                draw();
+                if (added) { dirty(); toast(tr("Added {items}. Save to keep them.", { items: plural(added, "rule") }), "success"); }
+              } }, "Add all"),
+              h("button", { class: "link-btn", type: "button", onclick: () => { suggestBox.hidden = true; } }, "Hide"))),
+          h("ul", { class: "arule-suggest-list" }, items.map((s, idx) => h("li", { class: "arule-suggest-row" },
+            h("div", { class: "arule-suggest-info" },
+              h("span", { class: "arule-suggest-names", dir: "auto" },
+                s.matches.slice(0, 3).join(", "), s.matches.length > 3 ? ` +${s.matches.length - 3}` : "",
+                " → ", h("strong", {}, s.replace)),
+              h("span", { class: "hint" }, `${s.reason === "spelling" ? "Spelling variant" : "Group with base artist"} · ${plural(s.albums, "album")}`)),
+            h("button", { class: "btn small", type: "button", onclick: () => {
+              const ok = addRule(s);
+              items.splice(idx, 1);
+              draw();
+              if (ok) dirty();
+              renderSuggestions();
+            } }, "Add")))));
+        suggestBox.hidden = false;
+      };
+      renderSuggestions();
+    } catch (err) { toast(err.message, "error"); }
+    finally { suggestBtn.disabled = false; }
+  });
+
+  const importBtn = h("button", { class: "btn", type: "button" }, icon("code"), "Import Picard script");
+  importBtn.addEventListener("click", async () => {
+    const area = h("textarea", { class: "tagger-script", rows: "8", spellcheck: "false", autocapitalize: "off",
+      placeholder: "$if($rsearch(%albumartist%,.*Bob Seger.*),$set(_folder_artist,Bob Seger))\n$if($rsearch(%albumartist%,^\\.38 Special),$set(albumartist,38 Special))" });
+    const ok = await ask({
+      title: "Import Picard artist script",
+      message: "Paste $if($rsearch(%albumartist%,…),$set(…)) lines from Picard. Simple patterns become Contains / Starts with rules; complex ones stay Regex. $set(_folder_artist,…) imports as Folder only; $set(albumartist,…) imports as Tag & folder.",
+      details: area,
+      confirmLabel: "Import rules",
+    });
+    if (!ok || !area.value.trim()) return;
+    try {
+      const d = await api("POST", "/api/artist-rules/import", { script: area.value });
+      if (!d.rules.length) { toast("No $if(...%albumartist%...,$set(...)) rules found in that script.", "error"); return; }
+      let added = 0;
+      for (const r of d.rules) { if (addRule(r)) added++; }
+      draw();
+      if (added) dirty();
+      const note = d.skipped ? tr("Imported {items} ({skipped} skipped). Save to keep them.", { items: plural(added, "rule"), skipped: d.skipped })
+        : tr("Imported {items}. Save to keep them.", { items: plural(added, "rule") });
+      toast(added ? note : "All of those rules are already in your list.", added ? "success" : "info");
+    } catch (err) { toast(err.message, "error"); }
+  });
+
+  applyLib.addEventListener("click", () => runArtistRules({ folder: "", recursive: true }, "your library"));
+
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      rules = (await api("PUT", "/api/artist-rules", { rules })).rules;
+      draw();
+      toast("Saved", "success");
+    } catch (err) { toast(err.message, "error"); save.disabled = false; syncApply(); }
+  });
+
+  return h("div", { class: "set-pad" },
+    h("p", { class: "hint set-lead" }, "Standardize Album Artist spellings or group solo and band releases together without scripting. First matching rule wins. “Tag & folder” updates the Album Artist tag on every match, Organize and run; “Folder only” groups folders when organizing without changing audio tags."),
+    list,
+    suggestBox,
+    h("div", { class: "set-actions arule-actions" }, add, suggestBtn, importBtn, applyLib, save));
+}
+
+/** Run enabled “Tag & folder” artist name rules on a folder, selection or library: preview first, then write (one undo). */
+export async function runArtistRules(target, label) {
+  let d;
+  try { d = await api("POST", "/api/artist-rules/run", { ...target, dry_run: true }); } catch (err) { toast(err.message, "error"); return; }
+  if (!d.changes.length) { toast(d.errors.length ? d.errors[0].error : "Your artist name rules change nothing here."); return; }
+  const details = h("div", { class: "tagger-preview" }, d.changes.slice(0, 30).map((c) => h("div", { class: "preview-item" },
+    h("div", { class: "name", translate: "no" }, c.path.split("/").pop()),
+    h("div", { class: "changes" }, h("b", {}, "albumartist"), `: ${c.old.join("; ")} → ${c.new.join("; ")}`))),
+  d.changes.length > 30 ? h("p", { class: "hint" }, `…and ${d.changes.length - 30} more`) : null);
+  const ok = await ask({
+    title: "Run artist rules",
+    message: tr("{songs} in {where} will change.", { songs: plural(d.changes.length, "song"), where: label }),
+    details,
+    confirmLabel: tr("Write to {songs}", { songs: plural(d.changes.length, "song") }),
+  });
+  if (!ok) return;
+  try {
+    const r = await api("POST", "/api/artist-rules/run", { ...target, dry_run: false });
+    toast(r.errors.length ? `Changed ${plural(r.changed, "song")}; ${r.errors.length} couldn't be: ${r.errors[0].error}`
+      : `Changed ${plural(r.changed, "song")}. Activity can undo it.`, r.errors.length ? "error" : "success");
+    refreshActivity();
+    folderCache.clear();
+    await loadFolder(state.path, { keepScroll: true });
+  } catch (err) { toast(err.message, "error"); }
+}
+
 // ---- Tagger scripts (Picard's, issue #40) -------------------------------------------------------------
 
 /** Settings → Library → Tagger scripts: pasted as they are, each on or off, in the order they run. */

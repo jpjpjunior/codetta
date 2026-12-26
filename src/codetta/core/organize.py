@@ -39,6 +39,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from codetta.core import patterns
+from codetta.core.artistrules import ArtistRule, apply_tag_rules, folder_artist_for
 from codetta.core.atomicwrite import rename_no_replace as _rename_no_replace
 from codetta.core.library import LibraryPathError, is_special
 from codetta.core.engine import SUPPORTED_EXTENSIONS, copy_details, file_lock
@@ -135,6 +136,7 @@ class Source:
     info: dict = field(default_factory=dict)  # the sound: bits, sample_rate, bitrate (bits a second), channels, duration
     hidden: dict = field(default_factory=dict)  # %_name% values left by tagger scripts
     kept: tuple | None = None  # what tagger scripts' $set_a and $set_s keep: (this album's, the run's)
+    folder_artist: str = ""  # folder-only artist rule override (issue #70); tags on disk stay untouched
 
     def value(self, key: str, multi_disc: bool) -> str:
         key = key.strip().lower()
@@ -142,6 +144,10 @@ class Source:
         stem, ext = os.path.splitext(self.rel.rsplit("/", 1)[-1])
         if key == "library":
             return self.library
+        if key == "folder_artist":
+            return self._hidden("_folder_artist", stem, ext) or self.value("albumartist", multi_disc)
+        if key == "albumartist" and self.folder_artist:
+            return self.folder_artist
         if key in ("totaldiscs", "disctotal"):
             n = _total(_first(self.tags, "discnumber")) or _number(_first(self.tags, "totaldiscs") or _first(self.tags, "disctotal"))
             return str(n) if n else ("2" if multi_disc else "1")  # unknown: at least 2 on a multi-disc album
@@ -180,6 +186,8 @@ class Source:
         hidden variables tagger scripts set (%_category%)."""
         if key in self.hidden:
             return self.hidden[key]
+        if key == "_folder_artist" and self.folder_artist:
+            return self.folder_artist
         i = self.info
         if key == "_extension":
             return ext.lstrip(".").lower()
@@ -205,6 +213,10 @@ class Source:
         totals ("3", not "3/12")."""
         key = key.strip().lower()
         key = ALIASES.get(key, key)
+        if key == "folder_artist":
+            return self.value("folder_artist", multi_disc)
+        if key == "albumartist" and self.folder_artist:
+            return self.folder_artist
         if key in ("tracknumber", "discnumber"):
             n = _number(_first(self.tags, key))
             return str(n) if n is not None else ""
@@ -426,6 +438,21 @@ def _has_audio(folder: Path, limit: int = 2000) -> bool:
     return False
 
 
+def with_artist_rules(sources: list[Source], rules: list[ArtistRule]) -> list[Source]:
+    """Apply enabled artist name rules in memory before naming (issue #70):
+    ``tag`` rules rewrite ``albumartist``; ``folder`` rules set ``folder_artist`` / ``%_folder_artist%``
+    without touching the tags written to disk."""
+    if not rules:
+        return sources
+    out = []
+    for s in sources:
+        changes = apply_tag_rules(s.tags, rules)
+        tags = {**s.tags, **changes} if changes else s.tags
+        fa = folder_artist_for(tags, rules)
+        out.append(replace(s, tags=tags, folder_artist=fa or s.folder_artist) if (changes or fa) else s)
+    return out
+
+
 def with_tagger_scripts(sources: list[Source], scripts: list[str]) -> list[Source]:
     """Each song as tagger scripts leave it, in memory (Picard runs them before its naming script): their
     tag changes, their %_hidden% values, and what $set_a keeps (shared by an album's songs) and $set_s
@@ -516,14 +543,16 @@ def _folders_as_they_are(root: Root, wanted: dict[str, str]) -> dict[str, str]:
 
 
 def plan_moves(root: Root, sources: list[Source], pattern: str,
-               library_roots: Iterable[str] = (), scripts: list[str] = ()) -> list[Move]:
+               library_roots: Iterable[str] = (), scripts: list[str] = (),
+               artist_rules: Iterable[ArtistRule] = ()) -> list[Move]:
     """Where each file would go. Reads nothing but names; writes nothing.
 
     When ``library_roots`` lists mounted/linked sub-libraries inside the music folder (e.g.
     ``Library One``), files already inside one of them stay inside that library unless ``pattern``
-    uses ``{library}`` or explicitly starts with a library name. ``scripts``: tagger scripts, run on
-    each song first, as Picard does."""
+    uses ``{library}`` or explicitly starts with a library name. ``artist_rules`` and ``scripts``
+    run on each song first, as Picard does."""
     pattern = check_pattern(pattern)
+    sources = with_artist_rules(sources, list(artist_rules))
     sources = with_tagger_scripts(sources, list(scripts))
     roots = set(library_roots)
     roots_cf = {r.casefold() for r in roots}
@@ -538,7 +567,7 @@ def plan_moves(root: Root, sources: list[Source], pattern: str,
     moves: list[Move] = []
     claimed: dict[str, str] = {}  # destination (case-folded) -> source that takes it
     folder_songs: dict[Path, dict[str, str]] = {}  # songs already in each destination folder
-    needs_names = any(t.split("|")[0].strip().lower() in ("albumartist", "artist", "album")
+    needs_names = any(t.split("|")[0].strip().lower() in ("albumartist", "artist", "album", "folder_artist")
                       for t in _TOKEN.findall(pattern))
     wanted: dict[str, str] = {}
     unplaced: dict[str, Move] = {}

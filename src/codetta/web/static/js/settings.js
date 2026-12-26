@@ -18,7 +18,7 @@ import { AUTOPLAY_MODES, autoplayMode, autoplayModes, autoplayOn, setAutoplay, s
 import { MOTION_MODES, motionMode, motionModes, setMotionMode } from "./motion.js";
 import { syncAccountSettings, syncAccountTiles } from "./account.js";
 import { confidenceChooser, connectionOn, loadConnections, renderConnections } from "./setup.js";
-import { autoActionSettings, careSettings, healthSettings, patternSettings, taggerSettings } from "./library.js";
+import { artistRuleSettings, autoActionSettings, careSettings, healthSettings, patternSettings, taggerSettings } from "./library.js";
 import { editionSettings } from "./musicbrainz.js";
 import { inboxSettings } from "./inbox.js";
 import { playlistFileSettings } from "./playlistfiles.js";
@@ -149,6 +149,7 @@ function drawLibrary() {
   return Promise.all([
     fill("#set-folders", foldersSettings),
     fill("#set-pattern", patternSettings),
+    isPerson() ? null : fill("#set-artist-rules", artistRuleSettings),
     isPerson() ? null : fill("#set-tagger", taggerSettings),
     isPerson() ? null : fill("#set-auto-actions", autoActionSettings),
     fill("#set-care", careSettings),
