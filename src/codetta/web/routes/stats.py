@@ -90,7 +90,7 @@ def _song_year(song, album) -> int | None:
     return None
 
 
-def library_profile(cat) -> dict:
+def library_profile(cat, extra_matched: frozenset[str] = frozenset()) -> dict:
     """Audiophile breakdown and release-year timeline of the whole library, computed in one pass."""
     from collections import Counter
     from codetta.core.quality import DSD, LOSSLESS, NAMES, quality
@@ -162,7 +162,7 @@ def library_profile(cat) -> dict:
             curation["missing_replaygain"] += 1
         if not t.get("art"):
             curation["missing_art"] += 1
-        if not _has_tag(tags, "musicbrainz_albumid", "musicbrainz_trackid"):
+        if s.path not in extra_matched and not _has_tag(tags, "musicbrainz_albumid", "musicbrainz album id", "musicbrainz_trackid"):
             curation["unmatched"] += 1
 
         album = cat.albums.get(s.album_id)
@@ -233,9 +233,13 @@ def register(app, shared) -> None:
     get = (lambda url, headers: fake(url, headers, None)) if fake else partial(http_get, timeout=30, limit=IMPORT_BYTES)
 
     def infos(cat) -> dict[str, SongInfo]:
+        refresh_store = getattr(shared, "refresh_store", None)
+        matches_ver = refresh_store.matches_version if refresh_store is not None else 0
+        key = (cat.key, matches_ver)
         with cache_lock:
-            if cache["cat"] != cat.key:
-                cache.update(cat=cat.key, infos=song_infos(cat), library=library_profile(cat))
+            if cache["cat"] != key:
+                extra = refresh_store.matched_catalog_paths() if refresh_store is not None else frozenset()
+                cache.update(cat=key, infos=song_infos(cat), library=library_profile(cat, extra_matched=extra))
             return cache["infos"]
 
     def track_of(cat, path: str) -> dict:
@@ -270,7 +274,8 @@ def register(app, shared) -> None:
         shared.require_library()
         from codetta.core.artists import top_folders
         try:
-            cat = shared.music_catalog.get()
+            shared.lib_index.flush_dirty()
+            cat = shared.music_catalog.get(fresh=True, wait=1.5)
             songs = infos(cat)
             lib = cache["library"]
         except Exception:  # noqa: BLE001 - no catalogue yet (still reading the library)

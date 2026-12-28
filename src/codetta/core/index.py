@@ -213,7 +213,7 @@ _BITS_CMP_RE = re.compile(r"\b(?:bits|bitdepth)\s*(>=|<=|>|<|=)\s*(\d+)\b", re.I
 _BITS_VAL_RE = re.compile(r"^(>=|<=|>|<|=)?\s*(\d+)$")
 _RG_KEYS = frozenset({"replaygain_track_gain", "replaygain_album_gain", "r128_track_gain", "r128_album_gain"})
 _LYRICS_KEYS = frozenset({"lyrics", "unsyncedlyrics"})
-_MB_MATCHED_KEYS = ("musicbrainz_albumid", "musicbrainz_trackid")
+_MB_MATCHED_KEYS = ("musicbrainz_albumid", "musicbrainz album id", "musicbrainz_trackid")
 
 
 def _libfold(path: str) -> str:
@@ -669,6 +669,10 @@ class LibraryIndex:
             self._dirty.update(songs)
         self._wake.set()
 
+    def flush_dirty(self) -> None:
+        """Re-read any files marked dirty right now (fast: only the files Codetta just changed)."""
+        self._flush_dirty()
+
     def _flush_dirty(self) -> None:
         with self._flush_lock:
             self._flush_dirty_locked()
@@ -896,12 +900,15 @@ class LibraryIndex:
         with self._lock:
             return key in self._key_ids
 
-    def search(self, query: Query, limit: int = 500, order=None) -> tuple[list[dict], int]:
+    def search(self, query: Query, limit: int = 500, order=None,
+               matched_paths: Iterable[str] | None = None) -> tuple[list[dict], int]:
         """Tracks matching ``query``, in library order (first ``limit``), and the total count.
         ``order(paths)``: a different order for the matches (best match first), applied before the limit."""
         if query.empty:
             return [], 0
         self._flush_dirty()
+        extra_matched = frozenset(matched_paths) if matched_paths else frozenset()
+        unmatched_filter: str | None = None
         sql = ["SELECT path FROM files WHERE 1"]
         args: list[object] = []
         check_missing_art = False
@@ -958,21 +965,31 @@ class LibraryIndex:
                     return [], 0
                 continue
             if clause.key == "unmatched":
-                parts = []
-                mb_sub = ("id IN (SELECT file FROM tags WHERE key IN "
-                          "(SELECT id FROM keys WHERE name IN (?, ?)))")
+                want_unmatched = False
+                want_matched = False
                 for raw in clause.values:
                     v = raw.strip().lower()
                     if v in ("true", "yes", "1"):
-                        parts.append(f"NOT ({mb_sub})")
-                        args.extend(_MB_MATCHED_KEYS)
+                        want_unmatched = True
                     elif v in ("false", "no", "0"):
-                        parts.append(mb_sub)
-                        args.extend(_MB_MATCHED_KEYS)
-                if parts:
-                    sql.append("AND (" + " OR ".join(parts) + ")")
-                else:
+                        want_matched = True
+                if not want_unmatched and not want_matched:
                     return [], 0
+                if want_unmatched and not want_matched:
+                    placeholders = ",".join("?" * len(_MB_MATCHED_KEYS))
+                    sql.append(f"AND id NOT IN (SELECT file FROM tags WHERE key IN "
+                               f"(SELECT id FROM keys WHERE name IN ({placeholders})))")
+                    args.extend(_MB_MATCHED_KEYS)
+                    if extra_matched:
+                        unmatched_filter = "exclude"
+                elif want_matched and not want_unmatched:
+                    if extra_matched:
+                        unmatched_filter = "include_only"
+                    else:
+                        placeholders = ",".join("?" * len(_MB_MATCHED_KEYS))
+                        sql.append(f"AND id IN (SELECT file FROM tags WHERE key IN "
+                                   f"(SELECT id FROM keys WHERE name IN ({placeholders})))")
+                        args.extend(_MB_MATCHED_KEYS)
                 continue
             if clause.key == "missing":
                 parts = []
@@ -1008,6 +1025,11 @@ class LibraryIndex:
         sql.append("ORDER BY nkey")  # library order ("Disc 2" before "Disc 10"), sorted by SQLite
         with self._lock:
             paths = [p for (p,) in self.db.execute(" ".join(sql), args)]
+        if unmatched_filter == "exclude":
+            paths = [p for p in paths if p not in extra_matched]
+        elif unmatched_filter == "include_only":
+            all_matched = self.paths_with_any(_MB_MATCHED_KEYS) | extra_matched
+            paths = [p for p in paths if p in all_matched]
         for_track, fill = self.folder_covers.batch()
         if check_missing_art:
             paths = [p for p in paths if for_track(p) is None]

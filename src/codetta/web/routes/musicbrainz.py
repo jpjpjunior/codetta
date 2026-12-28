@@ -21,7 +21,7 @@ from codetta.core.catalogs import Catalogs, catalog_link_id, catalog_raw_ok, is_
 from codetta.core.editions import FORMATS as EDITION_FORMATS
 from codetta.core.editions import edition_fit, padded_date
 from codetta.core.engine import MetadataError, TrackMetadata
-from codetta.core.library import LibraryPathError
+from codetta.core.library import LibraryPathError, audio_files
 from codetta.core.health import MB_RELEASE_KEYS
 from codetta.core.library import is_special
 from codetta.core.mbrefresh import RefreshChecker, RefreshStore, changed_keys, fingerprint, hand_edits
@@ -1000,10 +1000,32 @@ def register(app, shared) -> None:
         undo = parts[0] if len(parts) == 1 else {"type": "multi", "parts": parts} if parts else None
         if results:
             _log_musicbrainz(activity, summary, proposal["files"], results, bool(art_undo), undo, body.refresh)
+        failed_paths = {r["path"] for r in results if not r["ok"]}
+        paired_ok = [f["path"] for f in proposal["files"]
+                     if f.get("track") and not f.get("error") and f["path"] not in failed_paths]
         if summary.get("source") == "musicbrainz" and (not results or any(r["ok"] for r in results)):
             refresh_store.remember(summary["id"], release_fingerprint(release))  # what "since" means next time
+        elif summary.get("source") and summary.get("source") != "musicbrainz" and paired_ok:
+            refresh_store.record_catalog_match(paired_ok, summary["id"], summary["source"])
         # Every file that changed, including one whose tags saved but cover didn't.
         lib_index.mark_dirty({r["path"] for r in results if r["ok"]} | set(tag_undo) | set(art_undo))
+        # Clear any folder sitting in Auto-match's "Need you" list once all its tracks have been matched.
+        care_store = getattr(shared, "care", None)
+        if care_store is not None and paired_ok and not failed_paths:
+            from codetta.core import librarycare as care_mod
+            paired_set = set(paired_ok)
+            folders = {p.rsplit("/", 1)[0] for p in paired_ok if "/" in p}
+            title = f"{summary.get('title') or ''} · {summary.get('artist') or ''}".strip(" ·")
+            for folder in folders:
+                cur = care_store.albums.get(folder)
+                if not cur or cur.get("status") not in (care_mod.REVIEW, care_mod.ERROR):
+                    continue
+                try:
+                    folder_paths = set(audio_files(library, folder, False, 500))
+                except (LibraryPathError, OSError):
+                    continue
+                if folder_paths and folder_paths <= paired_set:
+                    care_store.record(folder, care_mod.TAGGED, "", title)
         return {
             "release": summary,
             "results": results,

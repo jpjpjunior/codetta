@@ -79,6 +79,9 @@ def register(app, shared) -> None:
             activity.add(kind, message, ok=not failed, files=[b for _, b in pairs], changes=changes,
                          errors=[{"path": r.src, "error": r.error or ""} for r in failed],
                          undo={"type": "moves", "moves": [list(p) for p in pairs]})
+            refresh_store = getattr(shared, "refresh_store", None)
+            if refresh_store is not None:
+                refresh_store.rename_catalog_paths(pairs)
         lib_index.mark_dirty([p for pair in pairs for p in pair if not is_special(p)])
         art_cache.clear()
         return {"moved": len([r for r in results if r.ok]), "failed": len(failed),

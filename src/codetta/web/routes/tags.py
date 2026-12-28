@@ -98,7 +98,13 @@ def register(app, shared) -> None:
         """Search the whole library by tag. Commas mean "or"; clauses and words must all match."""
         require_library()
         query = parse_query(q, lib_index.has_key)
-        tracks, total = lib_index.search(query, limit, order=best_first(" ".join(query.words)) if query.words else None)
+        refresh_store = getattr(shared, "refresh_store", None)
+        catalog_matched = refresh_store.matched_catalog_paths() if refresh_store is not None else None
+        tracks, total = lib_index.search(
+            query, limit,
+            order=best_first(" ".join(query.words)) if query.words else None,
+            matched_paths=catalog_matched,
+        )
         lib_index.request_rescan()  # pick up music added outside Codetta (in the background)
         status = lib_index.status()
         return SearchOut(

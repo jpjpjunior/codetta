@@ -73,37 +73,61 @@ def register(app, shared) -> None:
                 "fix": None, "actions": ["open", "refresh"],
             })
         return out
-    health_cache: dict = {"key": None, "data": None, "at": 0.0, "fixed": {}, "complete": False}
+    health_cache: dict = {"key": None, "index_version": 0, "data": None, "at": 0.0, "fixed": {}, "complete": False}
     health_lock = threading.Lock()
 
     health_compute_lock = threading.Lock()
     health_worker: dict = {"thread": None}
 
+    def health_key() -> tuple[int, int]:
+        return (lib_index.version, refresh_store.matches_version)
+
     def health_compute() -> None:
         with health_compute_lock:
-            key = lib_index.version
+            lib_index.flush_dirty()
+            idx_ver = lib_index.version
+            key = (idx_ver, refresh_store.matches_version)
             complete = lib_index.status().ready  # made from the whole library, not mid-way through the first scan
             inbox_folder = inbox.settings.folder
             skip = [inbox_folder] if inbox_folder and not is_special(inbox_folder) else []
+            matched = lib_index.paths_with_any(MB_RELEASE_KEYS) | refresh_store.matched_catalog_paths()
             data = health_run(lib_index.iter_tracks(), folder_has_image(library.resolve),
-                              lib_index.paths_with_any(MB_RELEASE_KEYS), skip,
-                              folder_has_cue(library.resolve))
+                              matched, skip, folder_has_cue(library.resolve))
             with health_lock:
-                health_cache.update(data=data, key=key, at=time.time(), complete=complete)
+                health_cache.update(data=data, key=key, index_version=idx_ver, at=time.time(), complete=complete)
 
-    def health_data() -> dict:
+    def health_refreshing() -> bool:
+        t = health_worker["thread"]
+        return bool(t and t.is_alive())
+
+    def health_data(wait: float = 0.0) -> dict:
         """Every issue. The first check waits for the answer; after that, a change to the library
-        (or 10 minutes, for cover files) re-checks in the background while the last answer is
-        shown, so a big library never makes anyone wait twice."""
+        (or 10 minutes, for cover files) re-checks in the background (waiting briefly when the user
+        opens Library health so freshly tagged albums disappear on the first open)."""
+        lib_index.flush_dirty()
+        want = health_key()
         with health_lock:
             data = health_cache["data"]
-            stale = health_cache["key"] != lib_index.version or time.time() - health_cache["at"] > 600
+            stale = health_cache["key"] != want or time.time() - health_cache["at"] > 600
             partial = not health_cache["complete"] and lib_index.status().ready
         if data is None or partial:  # never show an answer from half a library once the whole one is read
             health_compute()
-        elif stale and not (health_worker["thread"] and health_worker["thread"].is_alive()):
-            health_worker["thread"] = threading.Thread(target=health_compute, name="codetta-health", daemon=True)
-            health_worker["thread"].start()
+        elif stale and not health_refreshing():
+            t = threading.Thread(target=health_compute, name="codetta-health", daemon=True)
+            health_worker["thread"] = t
+            t.start()
+        if wait > 0:
+            t = health_worker["thread"]
+            if t and t.is_alive():
+                t.join(timeout=wait)
+                # If another change landed while that pass ran, kick off one follow-up pass.
+                with health_lock:
+                    still_stale = health_cache["key"] != health_key()
+                if still_stale and not health_refreshing():
+                    t2 = threading.Thread(target=health_compute, name="codetta-health", daemon=True)
+                    health_worker["thread"] = t2
+                    t2.start()
+                    t2.join(timeout=max(0.1, wait / 2))
         return health_cache["data"]
 
     def health_public(issue: dict) -> dict:
@@ -129,11 +153,11 @@ def register(app, shared) -> None:
                    else list((fix.get("per_file") or {}).keys()))
         return any(in_readonly(p, ro) for p in targets)
 
-    def health_visible() -> tuple[dict, list[dict], list[dict]]:
-        data = health_data()
+    def health_visible(wait: float = 0.0) -> tuple[dict, list[dict], list[dict]]:
+        data = health_data(wait=wait)
         ro = readonly_libraries()
         # A fixed issue stays hidden until a check made after the fix confirms it's gone.
-        fixed = {i for i, v in health_cache["fixed"].items() if (health_cache["key"] or 0) <= v}
+        fixed = {i for i, v in health_cache["fixed"].items() if (health_cache["index_version"] or 0) <= v}
         shown, ignored = [], []
         order = list(HEALTH_CATEGORIES)
         issues = sorted(data["issues"] + update_issues(),
@@ -159,12 +183,13 @@ def register(app, shared) -> None:
     def get_health(category: str = "all", offset: int = 0, limit: int = HEALTH_PAGE) -> dict:
         require_library()
         if not health_store.enabled:  # switched off: nothing is checked at all
-            return {"enabled": False, "indexing": False, "albums": 0, "tracks": 0, "unmatched": None, "count": 0,
-                    "categories": [], "checks": [], "issues": [], "ignored": []}
-        data, shown, ignored = health_visible()
+            return {"enabled": False, "indexing": False, "refreshing": False, "albums": 0, "tracks": 0,
+                    "unmatched": None, "count": 0, "categories": [], "checks": [], "issues": [], "ignored": []}
+        data, shown, ignored = health_visible(wait=1.5)
         return {
             "enabled": True,
             "indexing": not lib_index.status().ready,
+            "refreshing": health_refreshing(),
             "albums": data["albums"], "tracks": data["tracks"],
             "unmatched": data["unmatched"] if connections.enabled("musicbrainz") else None,
             "count": len(shown),
@@ -187,7 +212,7 @@ def register(app, shared) -> None:
         require_library()
         if not health_store.enabled:
             return {"enabled": False, "count": 0, "indexing": False}
-        _, shown, _ = health_visible()
+        _, shown, _ = health_visible(wait=0.5)
         return {"enabled": True, "count": len(shown), "indexing": not lib_index.status().ready}
 
     @app.put("/api/library-health/settings")
@@ -236,8 +261,9 @@ def register(app, shared) -> None:
         require_library()
         if not health_store.enabled:
             raise HTTPException(409, "Library health is switched off.")
+        lib_index.flush_dirty()
         with health_lock:
-            stale = health_cache["key"] != lib_index.version
+            stale = health_cache["key"] != health_key()
         if stale:  # the library changed since this list was made: check again before writing anything
             health_compute()
         issue = next((i for i in health_data()["issues"] if i["id"] == body.id), None)

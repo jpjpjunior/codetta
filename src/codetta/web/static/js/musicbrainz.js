@@ -10,6 +10,7 @@ import { confirmDiscard, folderTrackPaths } from "./editor.js";
 import { refreshActivity } from "./activity.js";
 import { connectionOn } from "./setup.js";
 import { openSettings } from "./settings.js";
+import { invalidateHealth } from "./library.js";
 
 // ---- Match on MusicBrainz ---------------------------------------------------------------------------
 //
@@ -644,6 +645,7 @@ async function mbApply() {
     if (res.cover_error) toast(`Cover art wasn't added: ${res.cover_error}`, "error");
     const filed = !failed.length && canFile() && fileAfter() ? await fileWritten() : null;
     if (mb.onWritten) { const done = mb.onWritten; mb.onWritten = null; done(mb.release); }
+    else invalidateHealth();
     refreshActivity();
     folderCache.clear(); folderCovers.clear();
     try {
