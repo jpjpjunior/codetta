@@ -31,6 +31,7 @@ from codetta.core.atomicwrite import atomic_write
 MARK = "#CODETTA"  # first line after #EXTM3U in every file Codetta writes
 PLAYLIST_EXT = (".m3u", ".m3u8")
 MAX_FILE_BYTES = 4 * 1024 * 1024  # a playlist file bigger than this isn't a playlist
+PICTURE_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif")  # a picture beside a playlist file is its cover, as in Navidrome
 MAX_FOUND = 500  # playlist files listed at most (a library with thousands has bigger problems)
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 
@@ -56,6 +57,30 @@ def m3u8_text(name: str, paths: Iterable[str], folder: str, info: Callable[[str]
             lines.append(f"#EXTINF:{seconds},{' '.join(label.split())}")
         lines.append(posixpath.relpath(path, folder or "."))
     return "\n".join(lines) + "\n"
+
+
+def pictures_in(folder: Path) -> dict[str, str]:
+    """The pictures in a folder, by the name they'd be the cover of ("rock" -> "Rock.jpeg")."""
+    out: dict[str, str] = {}
+    try:
+        names = sorted(e.name for e in os.scandir(folder)
+                       if e.name.lower().endswith(PICTURE_EXT) and not e.name.startswith(".") and e.is_file(follow_symlinks=False))
+    except OSError:
+        return out
+    for name in names:
+        out.setdefault(_stem(name), name)
+    return out
+
+
+def _stem(name: str) -> str:
+    return unicodedata.normalize("NFC", posixpath.splitext(name)[0]).casefold()
+
+
+def picture_beside(rel: str, root: Path) -> str | None:
+    """The picture with a playlist file's name, next to it (library-relative)."""
+    folder, name = posixpath.split(rel)
+    found = pictures_in(root / folder).get(_stem(name))
+    return posixpath.join(folder, found) if found else None
 
 
 def written_by_codetta(text: str) -> bool:
@@ -207,6 +232,7 @@ class PlaylistFiles:
         self.folder: str | None = None
         self.written: dict[str, str] = {}
         self.imported: dict[str, int] = {}
+        self._pictures: tuple = (None, {})  # (folder, its time), and the pictures in it
         try:
             data = json.loads(file.read_text("utf-8"))
             if isinstance(data, dict):
@@ -215,6 +241,24 @@ class PlaylistFiles:
                 self.imported = {k: v for k, v in (data.get("imported") or {}).items() if isinstance(v, int)}
         except (OSError, ValueError):
             pass
+
+    def picture(self, root: Path, playlist) -> str | None:
+        """The picture beside a playlist's saved file (library-relative): "Rock.jpeg" for "Rock.m3u8".
+        By the playlist's name too: its file is "Rock (2).m3u8" when another player already has a "Rock"."""
+        if self.folder is None:
+            return None
+        folder = root / self.folder if self.folder else root
+        try:
+            at = (str(folder), folder.stat().st_mtime_ns)
+        except OSError:
+            return None
+        if self._pictures[0] != at:  # the folder is read again when something in it came or went
+            self._pictures = (at, pictures_in(folder))
+        for name in (self.written.get(str(playlist.id)), file_name(playlist.name, set())):
+            found = self._pictures[1].get(_stem(name)) if name else None
+            if found:
+                return posixpath.join(self.folder, found)
+        return None
 
     def save(self) -> None:
         with self.lock:

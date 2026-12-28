@@ -31,6 +31,7 @@ from codetta.core.library import LibraryPathError, is_special, music_only, read_
 from codetta.core.subsonic import (
     CONTENT_TYPES,
     EXTENSIONS,
+    GENERIC,
     MISSING,
     NOT_AUTHORIZED,
     NOT_FOUND,
@@ -103,7 +104,9 @@ def register(app, shared) -> None:
         on_build=relink,
         added=shared.added_dates.all,
         scanning=lambda: lib_index._scanning,
+        whole=lambda: lib_index._ready,
     )
+    app.state.music_catalog = cache  # tests wait for it
     shared.share(music_catalog=cache)  # Your music's Albums and Songs come from it too
 
     people = shared.people
@@ -340,7 +343,7 @@ def register(app, shared) -> None:
 
     def genres(cat) -> list:
         """One genre however its songs spell it ("Hip-Hop", "Hip Hop"), named the way most of them do."""
-        if genres_cache["cat"] is cat:
+        if genres_cache["cat"] is cat.key:
             return genres_cache["out"]
         counts: dict[str, list] = {}
         for s in cat.songs.values():
@@ -353,7 +356,7 @@ def register(app, shared) -> None:
                 c[2].add(s.album_id)
         named = [(c[0].most_common(1)[0][0], c) for c in counts.values()]
         out = [{"value": name, "songCount": len(c[1]), "albumCount": len(c[2])} for name, c in sorted(named, key=lambda x: sfold(x[0]))]
-        genres_cache["cat"], genres_cache["out"] = cat, out
+        genres_cache["cat"], genres_cache["out"] = cat.key, out
         return out
 
     def req_lang(request: Request) -> str:
@@ -417,6 +420,13 @@ def register(app, shared) -> None:
                 raise SubsonicError(NOT_FOUND, "No cover art")
             return Response(shared.mix_cover(m, cat, size), media_type="image/jpeg",
                             headers={**CORS, "Cache-Control": "private, max-age=86400"})
+        if raw.startswith("pl-"):  # a playlist's own ("pl-3~<key>"), or else its first song's
+            raw = raw.split("~")[0]
+            pl = listening.playlist(int(raw[3:])) if raw[3:].isdigit() else None
+            data = shared.playlist_cover(pl, size) if pl else None
+            if data is not None:
+                return Response(data, media_type="image/jpeg", headers={**CORS, "Cache-Control": "private, max-age=86400"})
+            raw = make_id("s", pl.paths[0]) if pl and pl.paths else raw
         kind, value = read_id(raw) if raw else ("", "")
         if kind == "r" and raw in cat.artists:
             name = cat.artists[raw].name
@@ -428,9 +438,6 @@ def register(app, shared) -> None:
                 found = None
             if found:
                 return image(found[0], f"artist\x1f{sfold(name)}\x1f{len(found[0])}", size)
-        if kind == "pl":
-            pl = listening.playlist(int(value)) if value.isdigit() else None
-            raw = make_id("s", pl.paths[0]) if pl and pl.paths else raw
         try:
             songs = songs_of(cat, raw)
         except SubsonicError:
@@ -510,7 +517,9 @@ def register(app, shared) -> None:
         out = {"id": str(pl.id), "name": pl.name, "comment": pl.comment, "owner": username() or "codetta",
                "public": pl.public, "songCount": len(songs), "duration": sum(int(s.track.get("duration") or 0) for s in songs),
                "created": _iso(pl.created), "changed": _iso(pl.changed)}
-        if songs and cat.albums[songs[0].album_id].cover:
+        if (key := shared.playlist_cover_key(pl)):  # the key changes with the cover, so apps that keep covers by ID fetch the new one
+            out["coverArt"] = f"pl-{pl.id}~{key}"
+        elif songs and cat.albums[songs[0].album_id].cover:
             out["coverArt"] = songs[0].album_id
         if with_songs:
             out["entry"] = [cat.song_out(s, marks) for s in songs]
@@ -717,6 +726,9 @@ def register(app, shared) -> None:
                     try:
                         listing = library.list_folder(base).folders
                     except (LibraryPathError, OSError):
+                        if base == "" or scope is not None:
+                            # An unplugged drive isn't an empty library: an app would clear its list.
+                            raise SubsonicError(GENERIC, "The music folder can't be read right now.") from None
                         continue
                     for f in listing:
                         if is_special(f) or (base == "" and f in own_set):

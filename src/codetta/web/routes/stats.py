@@ -32,6 +32,7 @@ def song_infos(cat) -> dict[str, SongInfo]:
             first = next((cat.songs[x] for x in album.songs if cat.songs[x].path == album.cover), None)
             cover_hashes[aid] = ((first.track.get("art") or {}).get("hash") or "") if first else ""
     out: dict[str, SongInfo] = {}
+    hashes: dict[str, str] = {}  # each album's cover, looked up once and not for every song on it
     for s in cat.songs.values():
         tags = s.track.get("tags") or {}
         album = cat.albums.get(s.album_id)
@@ -41,6 +42,12 @@ def song_infos(cat) -> dict[str, SongInfo]:
             for n in (parts[:-1] if len(parts) > 1 else parts):  # each name, not the whole "A & B" again
                 if n and n not in names:
                     names.append(n)
+        cover_hash = ""
+        if album and album.cover:
+            if album.id not in hashes:
+                first = next((cat.songs[x] for x in album.songs if cat.songs[x].path == album.cover), None)
+                hashes[album.id] = ((first.track.get("art") or {}).get("hash") or "") if first else ""
+            cover_hash = hashes[album.id]
         out[s.path] = SongInfo(
             title=_first(tags, "title") or s.path.rsplit("/", 1)[-1].rsplit(".", 1)[0],
             artists=tuple(names) or ("Unknown artist",),
@@ -218,7 +225,7 @@ def library_profile(cat) -> dict:
 
 def register(app, shared) -> None:
     settings = shared.settings
-    cache: dict = {"cat": None, "infos": {}, "tracks": {}, "library": None}
+    cache: dict = {"cat": None, "infos": {}, "library": None}
     cache_lock = threading.Lock()
     jobs: dict[str, lbimport.ImportJob] = {}
     jobs_lock = threading.Lock()
@@ -227,11 +234,15 @@ def register(app, shared) -> None:
 
     def infos(cat) -> dict[str, SongInfo]:
         with cache_lock:
-            if cache["cat"] is not cat:
-                cache.update(cat=cat, infos=song_infos(cat),
-                             tracks={x.path: x.track for x in cat.songs.values()},
-                             library=library_profile(cat))
+            if cache["cat"] != cat.key:
+                cache.update(cat=cat.key, infos=song_infos(cat), library=library_profile(cat))
             return cache["infos"]
+
+    def track_of(cat, path: str) -> dict:
+        """The whole song at ``path``, so the page can play it like any other row (just the path when it's gone)."""
+        from codetta.core.subsonic import make_id
+        song = cat.songs.get(make_id("s", path)) if cat else None
+        return {**(song.track if song else {}), "path": path}
 
     def who() -> str:
         return current_person.get() or ""
@@ -263,12 +274,12 @@ def register(app, shared) -> None:
             songs = infos(cat)
             lib = cache["library"]
         except Exception:  # noqa: BLE001 - no catalogue yet (still reading the library)
-            songs = {}
+            cat, songs = None, {}
             lib = library_profile(None)
         folders = top_folders(settings.music_dir)
         out = summarize(shared.listening.play_history(), songs, time.time(), period, tz, folders)
-        for song in out["top_songs"]:  # the whole song, so the page can play it like any other row
-            song["track"] = {**cache["tracks"].get(song["path"], {}), "path": song["path"]}
+        for song in out["top_songs"]:
+            song["track"] = track_of(cat, song["path"])
         return {**out, "library": lib, "import": import_out(), "wrapped": wrapped_teaser(always=True)}
 
     # ---- Codetta Wrapped: your year in music (core/wrapped.py) -------------------------------------
@@ -291,13 +302,13 @@ def register(app, shared) -> None:
         if year is None or (not always and shared.listening.pref("wrapped_hidden", None) == year):
             return None
         start = datetime(year, 1, 1, tzinfo=wrapped_mod.zone(tz)).timestamp()
-        if shared.listening.play_count(since=start, until=t) < wrapped_mod.MIN_PLAYS:
+        if shared.listening.count_history(start, t) < wrapped_mod.MIN_PLAYS:
             return None
         return {"year": year, "preview": year in wrapped_mod.PREVIEW_YEARS, "open_until": wrapped_mod.open_until(year).isoformat()}
 
     shared.share(wrapped_teaser=wrapped_teaser)
 
-    def wrapped_data(zone: str = "") -> tuple[dict, dict]:
+    def wrapped_data(zone: str = "") -> tuple[dict, object]:
         year, t, tz = wrapped_now(zone)
         if year is None:
             raise HTTPException(404, "Codetta Wrapped opens in December. See you then.")
@@ -307,30 +318,30 @@ def register(app, shared) -> None:
             cat = shared.music_catalog.get()
             songs = infos(cat)
         except Exception:  # noqa: BLE001 - no catalogue yet (still reading the library)
-            songs = {}
+            cat, songs = None, {}
         stars = {p: m.starred for p, m in shared.listening.marks().get("s", {}).items() if m.starred}
         out = wrapped_mod.build(shared.listening.play_history(), songs, year, t, tz, stars, top_folders(settings.music_dir))
         if out is None:
             raise HTTPException(404, f"There isn't enough listening in {year} for a Wrapped yet. Play some music and come back.")
-        return out, cache["tracks"]
+        return out, cat
 
     @app.get("/api/wrapped")
     def get_wrapped(zone: str = Query("", max_length=64, description="The page's time zone (\"America/Chicago\")")) -> dict:
         """This person's year in music, while it's open (December, and January for the year before)."""
-        out, tracks = wrapped_data(zone)
+        out, cat = wrapped_data(zone)
         paths = out.pop("playlist")
         # The whole songs, so the page can play them like any other row: the top songs, then the rest
         # of the year's most played for "Play your top songs".
         for song in [*out["top_songs"], *(x for x in (out["loyal"], out["repeat"]) if x)]:
-            song["track"] = {**tracks.get(song["path"], {}), "path": song["path"]}
-        out["top_tracks"] = [{**tracks[p], "path": p} for p in paths if p in tracks]
+            song["track"] = track_of(cat, song["path"])
+        out["top_tracks"] = [t for t in (track_of(cat, p) for p in paths) if len(t) > 1]
         out["hidden"] = shared.listening.pref("wrapped_hidden", None) == out["year"]
         return out
 
     @app.post("/api/wrapped/playlist")
     def save_wrapped_playlist(zone: str = Query("", max_length=64)) -> dict:
         """Your top songs of the year as a playlist (in your music apps too). Saved again, it's updated."""
-        out, _tracks = wrapped_data(zone)
+        out, _cat = wrapped_data(zone)
         name = f"Your Top Songs {out['year']}"
         kept = shared.listening.pref("wrapped_playlists", {}) or {}
         pid = kept.get(str(out["year"]))

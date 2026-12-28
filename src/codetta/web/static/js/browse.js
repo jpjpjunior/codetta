@@ -234,6 +234,12 @@ export async function loadFolder(path, { keepScroll = false } = {}) {
     clearTimeout(loadingTimer);
     els.browser.classList.remove("is-loading");
     if (token !== state.loadToken) return;
+    // This page is on screen already, and only asking for it again went wrong: a phone between two
+    // networks, or a server that's restarting. Keep it. (A folder that's gone, or not yours, still says so.)
+    if (state.folder && state.path === path && !(err.status >= 400 && err.status < 500)) {
+      toast("Couldn't refresh this page, so it's shown as it was. Check your connection.", "error");
+      return;
+    }
     navTarget = null;
     folderCache.delete(path);
     state.folder = null;
@@ -360,11 +366,17 @@ function matchesTagFilters(track, compiled) {
 function matchesFilter(track, q, compiledTags) {
   if (compiledTags.length && !matchesTagFilters(track, compiledTags)) return false;
   if (!q) return true;
-  // Folded once per track version, not on every keystroke.
-  track._search ??= fold([track.name, first(track, "title"), ...(track.tags.artist || []),
-    first(track, "album"), first(track, "albumartist")].join("\n"));
-  return track._search.includes(q);
+  // Folded once per track version, not on every keystroke. (Kept beside the song, not in it: a page is
+  // redrawn when what the server says differs from what's here, and this would always differ.)
+  let text = foldedTracks.get(track);
+  if (text === undefined) {
+    text = fold([track.name, first(track, "title"), ...(track.tags.artist || []),
+      first(track, "album"), first(track, "albumartist")].join("\n"));
+    foldedTracks.set(track, text);
+  }
+  return text.includes(q);
 }
+const foldedTracks = new WeakMap();
 
 /** Multi-disc album: every track has a disc number and there are at least two. */
 const discCache = new WeakMap();

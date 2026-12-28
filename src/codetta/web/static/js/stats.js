@@ -5,7 +5,7 @@
 
 import { ask, fitCover, h, icon, setKids, working } from "./dom.js";
 import { api } from "./api.js";
-import { THUMB, TILE, els, plural, state, toast } from "./state.js";
+import { THUMB, TILE, els, fmtMinutes, plural, state, toast } from "./state.js";
 import { SEARCH, YOURS, folderCache, hashFor, loadFolder } from "./browse.js";
 import { togglePlay } from "./player.js";
 import { currentLanguage, t as tr } from "./i18n.js";
@@ -45,11 +45,9 @@ const num = (n) => Number(n || 0).toLocaleString(currentLanguage());
 const fmtDate = (d, opts) => new Intl.DateTimeFormat(currentLanguage(), { timeZone: "UTC", ...opts }).format(d);
 const isoDate = (s) => new Date(`${s}T00:00:00Z`);
 
-/** "45 min", "6 h 20 min", "312 h". */
+/** "45 min", "6 hr 20 min", "312 hr". */
 function listened(minutes) {
-  if (minutes < 60) return `${minutes} min`;
-  const hrs = Math.floor(minutes / 60);
-  return hrs >= 100 ? `${num(hrs)} h` : `${hrs} h ${minutes % 60} min`;
+  return minutes >= 6000 ? tr("{h} hr", { h: num(Math.floor(minutes / 60)) }) : fmtMinutes(minutes);
 }
 
 export function statsHead(f) {

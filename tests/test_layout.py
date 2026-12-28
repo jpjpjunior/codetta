@@ -14,6 +14,7 @@ firefox``). ``LAYOUT_SHOTS=<folder>`` also saves a screenshot of each layout wit
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -176,7 +177,16 @@ def covered(locator) -> str:
 
 
 def rect(locator) -> dict:
-    return locator.evaluate("(el) => { const r = el.getBoundingClientRect(); return {top: r.top, bottom: r.bottom, left: r.left, right: r.right, h: innerHeight}; }")
+    """Where it is once it has stopped moving: on a slow machine a sheet can still be sliding in after any
+    fixed wait. (One that never stops, like a spinner, isn't waited for, and nothing longer than 5 s.)"""
+    return locator.evaluate("""async (el) => {
+      const moving = [];
+      for (let e = el; e; e = e.parentElement)
+        moving.push(...e.getAnimations().filter((a) => a.playState !== "paused" && a.effect?.getComputedTiming().endTime < Infinity));
+      await Promise.race([Promise.allSettled(moving.map((a) => a.finished)), new Promise((ok) => setTimeout(ok, 5000))]);
+      const r = el.getBoundingClientRect();
+      return {top: r.top, bottom: r.bottom, left: r.left, right: r.right, h: innerHeight};
+    }""")
 
 
 def overlap(a: dict, b: dict) -> bool:
@@ -229,6 +239,13 @@ def test_a_right_click_menu_opens_over_the_player(page):
     menu.wait_for()
     for item in menu.locator("[role=menuitem]:visible, button:visible").all():
         assert covered(item) == "", item.inner_text()
+
+
+def test_two_quick_taps_dont_zoom_the_page(page):
+    """Only pinching does; and what you drag by a handle still keeps the page still."""
+    assert page.evaluate("getComputedStyle(document.documentElement).touchAction") == "manipulation"
+    assert page.evaluate("""() => { const g = document.body.appendChild(Object.assign(document.createElement("button"), { className: "reorder-grip" }));
+      const is = getComputedStyle(g).touchAction; g.remove(); return is; }""") == "none"
 
 
 def test_the_last_song_scrolls_clear_of_the_player(page):
@@ -341,6 +358,53 @@ def test_make_a_mix_fits_the_screen_with_its_buttons_in_reach(page):
     page.keyboard.press("Escape")
 
 
+def test_page_tools_do_every_song_or_the_ticked_ones(page):
+    """The tools in a page's menu work on the songs that are ticked, or else all of them, however many: a
+    big job goes in parts with its albums whole, says how far it is, and is one answer in the end."""
+    page.goto(page.url.split("#")[0] + "#yours/songs")
+    page.locator("#folder-head h1", has_text="Songs").wait_for()
+    head = page.locator(".folder-actions button:visible", has_text="More").or_(page.locator(".folder-actions .tool-more:visible")).first
+
+    def lead():
+        head.click()
+        page.locator(".tools-menu .tools-item", has_text="Fill a tag").click()
+        text = page.locator("#filltag-body .mb-lead").inner_text()
+        page.locator("#filltag-dialog [data-close]").last.click()
+        page.locator("#filltag-dialog[open]").wait_for(state="detached")
+        return text
+
+    count = page.evaluate("""async () => {
+      const state = performance.getEntriesByType("resource").map((e) => e.name).find((n) => n.includes("/js/state.js"));
+      window.stateOf = (await import(state)).state;
+      return stateOf.folder.tracks.length;
+    }""")
+    assert f"{count} songs" in lead()
+    page.evaluate("stateOf.folder.tracks.slice(0, 2).forEach((t) => stateOf.selected.add(t.path))")
+    assert "2 selected songs" in lead()
+
+    asked = []
+
+    def answer(route):
+        body = route.request.post_data_json
+        asked.append(body["paths"])
+        route.fulfill(json={"tracks": len(body["paths"]), "changing": len(body["paths"]), "empty": 0,
+                            "preview": [{"path": p, "changes": [{"key": "title", "old": "a", "new": "b"}]} for p in body["paths"][:200]]})
+
+    page.route("**/api/tracks/format", answer)
+    page.evaluate("""() => { stateOf.selected.clear();
+      for (let i = 0; i < 2500; i++) stateOf.selected.add(`Artist/Album ${Math.floor(i / 300)}/CD${1 + Math.floor((i % 300) / 150)}/${i}.flac`); }""")
+    head.click()
+    page.locator(".tools-menu .tools-item", has_text="Fill a tag").click()
+    page.locator("#filltag-body .ft-tag").fill("title")
+    page.locator("#filltag-body .ft-grid input").last.fill("$caps2({title})")
+    page.locator("#filltag-apply", has_text="Fill 2500 songs").wait_for()
+    assert sum(map(len, asked)) == 2500 and max(map(len, asked)) <= 1000
+    albums = [{p.split("/")[1] for p in part} for part in asked]
+    assert not any(a & b for i, a in enumerate(albums) for b in albums[i + 1:]), "an album was split over two parts"
+    assert page.locator("#filltag-preview .rep-list li").count() == 200
+    assert "2300 more" in page.locator("#filltag-preview").inner_text()
+
+
 def test_the_strip_behind_the_clock_never_gets_in_the_way(page):
     """Installed on an iPhone, a strip in the page's colour sits under the clock (iOS blurs whatever
     scrolls there). Browsers here have no such inset, so give it an iPhone's height: the top bar's
@@ -413,6 +477,16 @@ def test_wrapped_fills_the_screen_and_every_card_keeps_its_buttons_in_reach(page
     page.keyboard.press("Escape")
     page.wait_for_timeout(400)
     assert not page.locator("#wrapped-dialog").evaluate("(d) => d.open")
+
+
+def test_long_music_is_told_in_hours_and_minutes(page):
+    """99 minutes is "1 hr 39 min", and a whole hour has no "0 min" after it."""
+    said = page.evaluate("""async () => {
+      const app = document.querySelector('script[type=module]');
+      const { fmtMinutes, runtime } = await import(new URL('js/state.js', app.src));
+      return [...[0, 45, 59.4, 59.6, 60, 99, 120, 754].map(fmtMinutes), runtime([{ duration: 3000 }, { duration: 2940 }])];
+    }""")
+    assert said == ["0 min", "45 min", "59 min", "1 hr", "1 hr", "1 hr 39 min", "2 hr", "12 hr 34 min", ", 1 hr 39 min"]
 
 
 def test_the_sleep_timer_opens_in_reach_and_shows_the_time_left(page):
@@ -639,16 +713,76 @@ def test_settings_ask_again_when_an_answer_never_comes(page):
 
 
 @pytest.mark.parametrize("page", ["phone", "desktop"], indirect=True)
+def test_a_playlists_cover_can_be_changed(page):
+    """Issue #72: tap the cover, choose a photo or a song's cover; it shows on Home too, and comes off again."""
+    pid = page.evaluate("""async () => {
+      const songs = (await (await fetch('/api/yours?view=songs')).json()).tracks.map((t) => t.path);
+      const r = await fetch('/api/playlists', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Rock', paths: songs }) });
+      return (await r.json()).id; }""")
+    own = f"img[src^='/api/playlists/{pid}/cover']"
+    try:
+        page.evaluate(f"location.hash = '#yours/playlist/{pid}'")
+        cover = page.locator("#folder-head .pl-cover")
+        cover.wait_for()
+        box = rect(cover)
+        assert box["left"] >= 0 and box["right"] <= page.evaluate("innerWidth") and box["bottom"] - box["top"] >= 100
+        for b in page.locator("#folder-head .yours-tools .btn").all():
+            assert rect(b)["left"] >= 0 and rect(b)["right"] <= page.evaluate("innerWidth")
+        cover.click()
+        menu = rect(page.locator(".tools-menu"))
+        assert menu["left"] >= 0 and menu["right"] <= page.evaluate("innerWidth") and menu["bottom"] <= menu["h"]
+        assert not page.locator(".tools-menu").get_by_text("Remove this cover").count()
+        with page.expect_file_chooser() as chosen:
+            page.locator(".tools-menu").get_by_text("Choose a photo").click()
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (640, 420), (190, 60, 90)).save(buf, "PNG")
+        chosen.value.set_files({"name": "mine.png", "mimeType": "image/png", "buffer": buf.getvalue()})
+        page.locator(f"#folder-head .pl-cover {own}").wait_for()
+        page.wait_for_timeout(300)
+        if os.environ.get("LAYOUT_SHOTS"):
+            page.screenshot(path=f"{os.environ['LAYOUT_SHOTS']}/plcover-{page.layout}.png")
+        page.evaluate("location.hash = '#yours'")
+        page.locator(f".yours-playlists {own}").wait_for()
+        page.evaluate(f"location.hash = '#yours/playlist/{pid}'")
+        page.locator("#folder-head .pl-cover").click()
+        if os.environ.get("LAYOUT_SHOTS"):
+            page.wait_for_timeout(300)
+            page.screenshot(path=f"{os.environ['LAYOUT_SHOTS']}/plmenu-{page.layout}.png")
+        page.locator(".tools-menu").get_by_text("Remove this cover").click()
+        page.locator(f"#folder-head .pl-cover {own}").wait_for(state="detached")
+        # One of its songs' covers (the test library's songs have none: say one does, and see what's asked for).
+        def with_art(route):
+            res = route.fetch()
+            d = res.json()
+            d["tracks"][1]["art"] = {"hash": "abc", "mime": "image/jpeg"}
+            route.fulfill(response=res, json=d)
+
+        page.route("**/api/yours?view=playlist*", with_art)
+        page.route(f"**/api/playlists/{pid}/cover?path=*", lambda route: route.fulfill(json={}))
+        page.reload()
+        page.locator("#folder-head .pl-cover").click()
+        page.locator(".tools-menu").get_by_text("Use a song").click()
+        page.locator(".pl-pick-one").first.click()
+        with page.expect_request(lambda r: r.method == "PUT" and "/cover?path=" in r.url):
+            page.locator("dialog[open] button", has_text="Use this cover").click()
+        page.locator(".toast", has_text="Cover changed").wait_for()
+    finally:
+        page.unroute_all(behavior="wait")
+        page.evaluate("(id) => fetch(`/api/playlists/${id}`, { method: 'DELETE' })", pid)
+
+
+@pytest.mark.parametrize("page", ["phone", "desktop"], indirect=True)
 def test_a_playlists_page_can_be_played(page):
     """Play and Shuffle come first on a playlist's page, and its buttons never run off a phone's screen."""
     paths = [f"{ALBUM}/{n:02d} Song {n}.flac" for n in (4, 5, 6)]
     pid = page.evaluate("""async (paths) => { const r = await fetch('/api/playlists', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Road trip', paths }) }); return (await r.json()).id; }""", paths)
     try:
         page.evaluate(f"location.hash = '#yours/playlist/{pid}'")
-        play = page.locator(".yours-head button", has_text="Play")
+        play = page.locator(".yours-pl-page .yours-tools button", has_text="Play")
         play.wait_for()
         page.wait_for_timeout(500)
-        assert covered(play) == "" and page.locator(".yours-head button", has_text="Shuffle").is_enabled()
+        assert covered(play) == "" and page.locator(".yours-pl-page .yours-tools button", has_text="Shuffle").is_enabled()
         assert page.evaluate("[...document.querySelectorAll('.yours-tools .btn')].every((b) => b.getBoundingClientRect().right <= innerWidth)")
         play.click()
         page.wait_for_timeout(300)
@@ -1081,6 +1215,39 @@ def test_snow_settles_on_the_player_and_stays_thin(page):
     assert bank.count() == 1
     page.evaluate("fest.setFestive(false)")
     assert bank.count() == 0
+
+
+def test_a_page_stays_when_only_its_refresh_fails(page):
+    """Opening a page you've been to shows it straight away and asks for it again. When that went wrong (a
+    phone between two networks, a server restarting) the good page was wiped for an error."""
+    rows = page.locator(".track-row:not(.head)")
+    count, album = rows.count(), page.evaluate("location.hash")
+    page.evaluate("location.hash = '#/'")
+    page.wait_for_function("(n) => document.querySelectorAll('.track-row:not(.head)').length !== n", arg=count)
+    asked, this = [], "**/api/browse?path=Northern*"  # (the page looks ahead at other folders by itself)
+
+    def broken(route):
+        asked.append(route.request.url)
+        route.abort() if len(asked) == 1 else route.fulfill(status=503, body="")
+    page.route(this, broken)
+    for turn in (1, 2):  # no answer at all, then a server that isn't ready
+        page.evaluate("(to) => { location.hash = to; }", album)
+        page.wait_for_function("(n) => document.querySelectorAll('.toast.error').length >= n", arg=turn)
+        assert len(asked) == turn and rows.count() == count and page.locator(".empty-back").count() == 0
+        if turn == 1:
+            page.unroute(this)
+            page.evaluate("location.hash = '#/'")
+            page.wait_for_function("(n) => document.querySelectorAll('.track-row:not(.head)').length !== n", arg=count)
+            page.wait_for_timeout(1700)  # (an answer is shared for a moment by whoever asks next)
+            page.route(this, broken)
+    # A folder that's really gone still says so.
+    page.unroute(this)
+    page.evaluate("location.hash = '#/'")
+    page.wait_for_function("(n) => document.querySelectorAll('.track-row:not(.head)').length !== n", arg=count)
+    page.wait_for_timeout(1700)
+    page.route(this, lambda route: route.fulfill(status=404, json={"detail": "No such folder"}))
+    page.evaluate("(to) => { location.hash = to; }", album)
+    page.locator(".empty-back").wait_for()
 
 
 def test_every_window_blurs_the_page_the_same(page):

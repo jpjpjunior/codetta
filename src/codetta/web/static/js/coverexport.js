@@ -4,6 +4,7 @@
 
 import { $, closeDialog, h, openDialog, setKids } from "./dom.js";
 import { api } from "./api.js";
+import { apiInParts, lookingIn, writingOn } from "./inparts.js";
 import { plural, state, toast } from "./state.js";
 import { folderCache, loadFolder } from "./browse.js";
 import { refreshActivity } from "./activity.js";
@@ -64,8 +65,8 @@ async function preview() {
   const token = ++ce.token;
   setKids(box, h("p", { class: "hint mbx-wait" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Looking…"));
   try {
-    const d = await api("POST", "/api/covers/export", body(true));
-    if (token !== ce.token) return;
+    const d = await apiInParts("POST", "/api/covers/export", body(true), { progress: lookingIn(box), stopped: () => token !== ce.token || !$("#ce-dialog").open });
+    if (!d || token !== ce.token) return;
     const stripping = ce.el.strip.checked ? d.stripping : 0;
     go.disabled = !d.writing && !stripping;
     go.textContent = d.writing && stripping ? "Save and take out" : d.writing ? `Save ${plural(d.writing, "cover")}`
@@ -75,7 +76,7 @@ async function preview() {
     setKids(box,
       count ? h("p", { class: "rep-count" }, count) : null,
       stripping ? h("p", { class: "rep-count" }, `Covers come out of ${plural(stripping, "song")}: ${kb(d.strip_bytes)} smaller in all`) : null,
-      h("ul", { class: "rep-list" }, d.preview.map((p) => h("li", { class: ["write", "replace"].includes(p.status) || (ce.el.strip.checked && p.strip) ? null : "ce-skip" },
+      h("ul", { class: "rep-list" }, d.preview.slice(0, 300).map((p) => h("li", { class: ["write", "replace"].includes(p.status) || (ce.el.strip.checked && p.strip) ? null : "ce-skip" },
         h("span", { class: "rep-file", dir: "auto" }, folderName(p.folder)),
         h("span", { class: "rep-change" }, statusText(p) + stripText(p))))));
   } catch (err) {
@@ -89,7 +90,7 @@ async function apply() {
   const go = $("#ce-apply");
   go.disabled = true; go.textContent = "Saving…";
   try {
-    const d = await api("POST", "/api/covers/export", body(false));
+    const d = await apiInParts("POST", "/api/covers/export", body(false), { progress: writingOn(go) });
     closeDialog($("#ce-dialog"));
     const saved = `Saved ${plural(d.written, "cover")}`;
     const out = `taken out of ${plural(d.stripped, "song")}`;

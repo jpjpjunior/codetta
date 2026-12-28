@@ -8,7 +8,7 @@ import { openCoverView } from "./coverview.js";
 import { openBooklet } from "./booklet.js";
 import { animate, animateLater } from "./motion.js";
 import { api } from "./api.js";
-import { TILE, els, first, fmtDuration, plural, state, toast } from "./state.js";
+import { TILE, els, first, fmtDuration, fmtMinutes, plural, state, toast } from "./state.js";
 import { SEARCH, YOURS, fold, folderCache, hashFor, loadFolder, navigate, visibleTracks } from "./browse.js";
 import { openToolsMenu, popMenu, renderFolderHead, renderFolders, renderTracks } from "./tools.js";
 import { playAll, togglePlay } from "./player.js";
@@ -16,6 +16,7 @@ import { currentLanguage, t as tr } from "./i18n.js";
 import { heartButton, markSongs, seedSongs } from "./hearts.js";
 import { albumBio, albumCredits, artistAvatar, artistButton, bioTop } from "./artists.js";
 import { openPlaylistImport } from "./playlistfiles.js";
+import { coverButton, playlistCover } from "./playlistcover.js";
 import { statsHead, statsQuery } from "./stats.js";
 import { activityHead, activityQuery } from "./activitypage.js";
 import { appMode, onLayoutChange } from "./appmode.js";
@@ -88,7 +89,8 @@ export async function fetchYours(path) {
       yours: { view, era: d.era, albums: d.albums, plays: d.plays, starred: d.starred, total: d.total } };
   }
   return { path, name: d.name, breadcrumbs: [...crumbs(), { name: d.name, path, ui: view !== "playlist" }], folders: [], tracks: d.tracks, skipped: 0,
-    yours: { view, id, plays: d.plays, starred: d.starred, total: d.total, albums: d.albums || [], artists: d.artists || [] } };
+    yours: { view, id, plays: d.plays, starred: d.starred, total: d.total, albums: d.albums || [], artists: d.artists || [],
+      cover: d.cover || "", own_cover: !!d.own_cover } }; // a playlist's own
 }
 
 export const yours = { summary: null };
@@ -262,7 +264,7 @@ function albumHead(f) {
         a.folder != null ? heartButton("album", a.folder, a.name, { cls: "in-title" }) : null), // the same favourite as on its Library page
       h("p", { class: "yours-album-artist", dir: "auto", translate: "no" },
         a.artist ? artistButton(a.artist, albumCredits(a.artist, f.tracks), { pictures: true, faces: albumCredits(a.artist, f.tracks).slice(1), plain: true }) : ""),
-      h("p", { class: "yours-album-meta" }, [(facts.date && longDate(facts.date)) || a.year, plural(a.songs, "song"), mins ? `${mins} min` : ""].filter(Boolean).join("\u00a0· "),
+      h("p", { class: "yours-album-meta" }, [(facts.date && longDate(facts.date)) || a.year, plural(a.songs, "song"), mins ? fmtMinutes(mins) : ""].filter(Boolean).join("\u00a0· "),
         qualityBadge(a.quality, { album: true })),
       labels.length ? h("p", { class: "yours-album-label" }, labels.map((name, i) => [i ? ", " : "", h("a", { href: hashFor(SEARCH + `label:"${name}"`),
         translate: "no", dir: "auto", title: tr("Everything in your library from this label") }, name)])) : null,
@@ -478,7 +480,7 @@ function mixHead(f) {
       h("p", { class: "yours-mix-note" }, mixNote(m)),
       h("p", { class: "yours-album-meta" }, f.yours.total > f.tracks.length // a smart playlist of tens of thousands: the page has the first part
         ? tr("The first {shown} of {songs}", { shown: f.tracks.length.toLocaleString(), songs: plural(f.yours.total, "song") })
-        : [plural(f.tracks.length, "song"), mins ? `${mins} min` : ""].filter(Boolean).join("\u00a0· ")),
+        : [plural(f.tracks.length, "song"), mins ? fmtMinutes(mins) : ""].filter(Boolean).join("\u00a0· ")),
       h("div", { class: "yours-album-actions" },
         h("button", { class: "btn primary", type: "button", disabled: !f.tracks.length, onclick: () => playAll(f.tracks) }, icon("play"), "Play"),
         h("button", { class: "btn", type: "button", disabled: f.tracks.length < 2, onclick: () => playAll(f.tracks, true) }, icon("shuffle"), "Shuffle"),
@@ -568,9 +570,13 @@ export function yoursHead(f) {
     tools.push(h("button", { class: "btn", type: "button", onclick: () => renamePlaylist(y.id, f.name) }, icon("rename"), "Rename"),
       h("button", { class: "btn danger", type: "button", onclick: () => deletePlaylist(y.id, f.name) }, icon("trash"), "Delete"));
   }
-  return h("div", { class: "yours-head" },
-    y.view === "playlist" ? h("h1", { dir: "auto" }, f.name) : h("h1", {}, f.name), // a playlist's name is the user's; Favourites, Most played are Codetta's
-    h("p", {}, n ? plural(n, "song") : y.view === "playlist" ? "This playlist is empty. Select songs anywhere and use Add to…" : "Nothing played yet."),
+  if (y.view === "playlist") {
+    return h("div", { class: "yours-album-head yours-pl-page" }, coverButton(f), h("div", { class: "yours-album-text" },
+      h("h1", { dir: "auto", translate: "no" }, f.name),
+      h("p", { class: "yours-album-meta" }, n ? plural(n, "song") : "This playlist is empty. Select songs anywhere and use Add to…"),
+      h("div", { class: "yours-tools" }, tools)));
+  }
+  return h("div", { class: "yours-head" }, h("h1", {}, f.name), h("p", {}, n ? plural(n, "song") : "Nothing played yet."),
     tools.length ? h("div", { class: "yours-tools" }, tools) : null);
 }
 
@@ -1102,7 +1108,7 @@ export function renderYoursLibrary(f) {
   drawInBatches(els.folders, songs, (t) => songCard(t, songs));
 }
 
-/** The overview: three lists, your albums and songs, then every playlist with the cover of its first song. */
+/** The overview: three lists, your albums and songs, then every playlist with its cover. */
 export function renderYoursBody(f) {
   const y = f.yours;
   const tile = (view, label, ico, sub) => h("a", { class: "yours-tile", href: hashFor(yoursKey(view)), "data-path": yoursKey(view) },
@@ -1135,9 +1141,7 @@ export function renderYoursBody(f) {
         h("button", { class: "btn small", type: "button", onclick: () => newPlaylist([]) }, icon("plus"), "New playlist"))),
     y.playlists.length ? h("div", { class: "yours-playlists" }, y.playlists.map((p) => h("a", {
       class: "folder yours-pl", href: hashFor(yoursKey("playlist", p.id)), "data-path": yoursKey("playlist", p.id) },
-    h("span", { class: "folder-cover" }, p.first
-      ? h("img", { src: `/api/art?path=${encodeURIComponent(p.first)}&size=${TILE}`, alt: "", loading: "lazy", decoding: "async",
-        onerror: (e) => e.currentTarget.replaceWith(icon("note")) }) : icon("note")),
+    h("span", { class: "folder-cover" }, playlistCover(p, TILE)),
     h("span", { class: "folder-text" }, h("span", { class: "folder-name", dir: "auto" }, p.name),
       h("span", { class: "folder-meta" }, plural(p.tracks, "song"))))))
       : h("p", { class: "hint yours-empty" }, "No playlists yet. Make one here, or in any music app connected to Codetta."));

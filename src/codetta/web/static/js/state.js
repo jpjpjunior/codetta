@@ -1,7 +1,7 @@
 // App state, formatting helpers and toasts.
 // Part of Codetta's page; app.js is the entry point (see the note at its top).
 
-import { countWord } from "./i18n.js";
+import { countWord, t as tr } from "./i18n.js";
 import { $, h, icon, playOut } from "./dom.js";
 import { loadClipboard } from "./editor.js";
 
@@ -62,9 +62,14 @@ export const fmtDuration = (s) => {
 export const first = (track, key) => (track.tags[key] || [])[0] || "";
 const FORMAT_LABELS = { wavpack: "WV", oggflac: "Ogg FLAC", speex: "SPX", wma: "WMA", ape: "APE", mpc: "MPC", dff: "DFF" };
 export const fmtLabel = (format) => FORMAT_LABELS[format] || (format || "").toUpperCase();
+/** How long music runs, from minutes: "45 min", "1 hr 39 min", "2 hr". */
+export const fmtMinutes = (minutes) => {
+  const all = Math.round(minutes), hr = Math.floor(all / 60), m = all % 60; // round first: never "1 hr 60 min"
+  return !hr ? tr("{n} min", { n: m }) : m ? tr("{h} hr {m} min", { h: hr, m }) : tr("{h} hr", { h: hr });
+};
 export const runtime = (tracks) => {
   const secs = tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
-  return secs >= 60 ? `, ${Math.round(secs / 60)} min` : "";
+  return secs >= 60 ? `, ${fmtMinutes(secs / 60)}` : "";
 };
 export const trackNo = (v) => { const n = (v || "").split("/")[0].trim(); return /^\d$/.test(n) ? `0${n}` : n; };
 export const plural = (n, word, many = `${word}s`) => countWord(n, word, many);

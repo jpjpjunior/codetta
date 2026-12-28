@@ -63,6 +63,20 @@ def test_time_of_day_mixes_use_the_hour_in_your_timezone():
     assert mixes["night"].paths[0] == night_song
 
 
+def test_every_mix_is_as_long_as_settings_says():
+    """The time-of-day mixes and Forgotten Gems were a fifth shorter: 40 songs with 50 in Settings."""
+    songs = library(100)
+    known, old = songs[:480], songs[480:]
+    marks = {s.path: Mark(plays=5, last_played=NOW - DAY) for s in known} | {s.path: Mark(plays=1, last_played=NOW - 90 * DAY) for s in old}
+    timed = {"morning", "afternoon", "evening", "night"}
+    history = [(s.path, NOW - i * 3600) for i, s in enumerate(known)]  # round the clock
+    few = [(s.path, (NOW // DAY - 1 - i // 30) * DAY + 8 * 3600) for i, s in enumerate(known[::16] * 6)]  # 30 songs, in the morning only
+    for plays in (sorted(history, key=lambda x: x[1]), sorted(few, key=lambda x: x[1]), []):  # a full history, few songs, still learning
+        for n in (25, 50):
+            got = {m.id: len(m.paths) for m in build(songs, marks, plays, NOW, length=Length(n)) if m.id in timed | {"gems"}}
+            assert got == dict.fromkeys(timed | {"gems"}, n), (len(plays), n)
+
+
 def test_time_of_day_mixes_follow_what_you_play_lately():
     """A long history (say, one brought in from ListenBrainz) mustn't drown out the last few weeks."""
     songs, marks = library(30), {}
@@ -264,6 +278,58 @@ def test_mixes_in_your_music_and_their_settings(client):  # noqa: F811
     assert not any(m["id"] == "new" for m in client.get("/api/yours").json()["mixes"])
     client.put("/api/mixes/settings", json={"off": [], "on": False})
     assert client.get("/api/yours").json()["mixes"] == []
+
+
+def settle(client, count):  # noqa: F811
+    """Wait until the catalogue (looked at every few seconds) has followed the index."""
+    import time
+    cache = client.app.state.music_catalog
+    cache.every = 0
+    end = time.time() + 10
+    while len(cache.get().songs) != count or cache._building:
+        assert time.time() < end, "the catalogue never followed"
+        time.sleep(0.02)
+
+
+def mix_paths(client, mix):  # noqa: F811
+    r = client.get("/api/yours", params={"view": "mix", "album": mix})
+    return [t["path"] for t in r.json()["tracks"]] if r.status_code == 200 else []
+
+
+def test_mixes_made_while_the_library_was_still_being_read_are_made_again(client):  # noqa: F811
+    """After an update that reads the library again, Home opened too soon kept the short mixes all day."""
+    index = client.app.state.index
+    client.put("/api/mixes/custom/1", json={})
+    rows = {p: v for p, v in index.stored([p for p, _ in index.all_tracks()]).items()}
+    late = sorted(rows)[1:]
+    index._ready = False
+    index._remove(late)
+    settle(client, 1)
+    assert len(mix_paths(client, "custom-1")) == 1
+    index._store([(p, m, s, t) for p, (m, s, t) in rows.items() if p in late])
+    index._ready = True
+    settle(client, 3)
+    assert len(mix_paths(client, "custom-1")) == 3
+
+
+def test_a_song_that_moves_stays_in_todays_mixes(client, tmp_path):  # noqa: F811
+    client.put("/api/mixes/custom/1", json={})
+    before = mix_paths(client, "custom-1")
+    folder = before[0].rsplit("/", 1)[0]
+    (tmp_path / "music" / "Elsewhere").mkdir()
+    moved = client.post("/api/files/move", json={"paths": [before[0]], "to": "Elsewhere"})
+    assert moved.status_code == 200 and moved.json()["moved"] == 1, moved.text
+    client.get("/api/search", params={"q": "x"})
+    settle(client, 3)
+    now = f"Elsewhere{before[0][len(folder):]}"
+    import time
+    end = time.time() + 10
+    while now not in client.app.state.index.stored([now]) and time.time() < end:
+        time.sleep(0.02)
+    time.sleep(0.2)
+    client.app.state.music_catalog.get()
+    time.sleep(0.3)
+    assert sorted(mix_paths(client, "custom-1")) == sorted([now, *before[1:]])
 
 
 def test_mixes_are_read_only_playlists_in_music_apps(client):  # noqa: F811

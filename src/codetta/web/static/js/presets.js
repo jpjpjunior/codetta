@@ -3,6 +3,7 @@
 
 import { $, ask, closeDialog, h, icon, openDialog, sentences, setKids } from "./dom.js";
 import { api } from "./api.js";
+import { apiInParts, writingOn } from "./inparts.js";
 import { els, plural, relativeToFolder, state, toast } from "./state.js";
 import { isSearch, loadFolder } from "./browse.js";
 import { confirmDiscard, folderTrackPaths } from "./editor.js";
@@ -25,7 +26,7 @@ function applyOptions() {
     mode: $('input[name="mode"]:checked', d).value,
   };
   if (target === "selection") body.paths = [...state.selected];
-  else if (isSearch()) body.paths = folderTrackPaths().slice(0, 1000); // "All results"
+  else if (isSearch()) body.paths = folderTrackPaths(); // "All results"
   else { body.folder = state.path; body.recursive = $("#apply-recursive").checked; }
   return { body, target };
 }
@@ -86,8 +87,8 @@ export function runPreview() {
     const token = ++previewToken;
     const { body } = applyOptions();
     try {
-      const results = await api("POST", "/api/presets/apply", { ...body, dry_run: true });
-      if (token !== previewToken) return;
+      const results = await apiInParts("POST", "/api/presets/apply", { ...body, dry_run: true }, { stopped: () => token !== previewToken || !els.applyDialog.open });
+      if (!results || token !== previewToken) return;
       renderPreview(results);
     } catch (err) {
       if (token !== previewToken) return;
@@ -139,7 +140,7 @@ export async function doApply() {
   go.textContent = "Applying…";
   const { body } = applyOptions();
   try {
-    const results = await api("POST", "/api/presets/apply", { ...body, dry_run: false });
+    const results = await apiInParts("POST", "/api/presets/apply", { ...body, dry_run: false }, { progress: writingOn(go) });
     const failed = results.filter((r) => r.error);
     const changed = results.filter((r) => !r.error && Object.keys(r.applied).length);
     closeDialog(els.applyDialog);

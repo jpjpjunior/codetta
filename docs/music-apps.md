@@ -33,7 +33,7 @@ The app password only works for music apps. **Make a new password** signs every 
 
 | | |
 |---|---|
-| Browse | Artists, albums and songs (from your tags; albums with a MusicBrainz ID stay separate even when two share a name), or your folders |
+| Browse | Artists, albums and songs (from your tags; albums with a MusicBrainz ID stay separate even when two share a name), or your folders. More than one library: each is a music folder the app can switch to |
 | Search | Everything, including the full-library sync some apps do |
 | Play | The original files with seeking, or converted to MP3, Opus or AAC when an app asks for a lower quality (see below) |
 | Covers | Sized to what the app asks for (small thumbnails for lists), cached on the server; artist pictures for artists |

@@ -40,6 +40,19 @@ def local(ts: float, tz_minutes: int) -> datetime:
     return datetime.fromtimestamp(ts, UTC) + timedelta(minutes=tz_minutes)
 
 
+_EPOCH = date(1970, 1, 1).toordinal()
+
+
+def _day(ts: float, tz_minutes: int) -> int:
+    """The day it was on the listener's clock, as a number (days since 1970). Counting years of plays by
+    number is many times faster than making a date for each."""
+    return int((ts + tz_minutes * 60) // DAY)
+
+
+def _date(day: int) -> date:
+    return date.fromordinal(_EPOCH + day)
+
+
 def _month_start(d: date) -> date:
     return d.replace(day=1)
 
@@ -57,9 +70,9 @@ def timeline(plays: list[tuple[str, float]], since: float, now: float, tz: int, 
     """Plays per day (week, month), per month (year, all time): every step shown, empty ones too."""
     unit = "day" if period in ("week", "month") else "month"
     counts: Counter = Counter()
-    for _, at in plays:
-        d = local(at, tz).date()
-        counts[d if unit == "day" else _month_start(d)] += 1
+    for day, n in Counter(_day(at, tz) for _, at in plays).items():
+        d = _date(day)
+        counts[d if unit == "day" else _month_start(d)] += n
     end = local(now, tz).date()
     start = local(since, tz).date() if since else (min(counts) if counts else end)
     points = []
@@ -120,22 +133,23 @@ def summarize(history: list[tuple[str, float, str]], songs: dict[str, SongInfo],
     genre_spelled: dict[str, str] = {}
     hours = [0] * 24
     weekdays = [0] * 7
-    for path, at in now_plays:
-        t = local(at, tz)
-        hours[t.hour] += 1
-        weekdays[t.weekday()] += 1
+    for hour, n in Counter(int((at + tz * 60) // 3600) for _, at in now_plays).items():  # hours since 1970, on their clock
+        hours[hour % 24] += n
+        weekdays[(hour // 24 + 3) % 7] += n  # 1 January 1970 was a Thursday
+    # Song by song, not play by play: a song played fifty times is looked at once.
+    for path, n in Counter(p for p, _ in now_plays).items():
         info = songs.get(path)
         if info is None:
             continue  # a song that's gone from the library: still counted in the totals and the clock
-        song_plays[path] += 1
+        song_plays[path] = n
         for name in info.artists:
             k = sfold(name)
-            artist_plays[k] += 1
-            artist_secs[k] += info.duration
+            artist_plays[k] += n
+            artist_secs[k] += info.duration * n
             spelled.setdefault(k, name)
         if info.album:
             key = info.album_id or f"{sfold(info.album_artist)}\x1f{sfold(info.album)}"
-            album_plays[key] += 1
+            album_plays[key] += n
             album_of.setdefault(key, info)
             album_path.setdefault(key, path)
         counted = set()
@@ -144,18 +158,18 @@ def summarize(history: list[tuple[str, float, str]], songs: dict[str, SongInfo],
             if k in counted:
                 continue
             counted.add(k)
-            genre_plays[k] += 1
+            genre_plays[k] += n
             genre_spelled.setdefault(k, g)
 
     # Artists new to you: heard in this period, never before it.
     heard_before = set()
     if days:
-        for p, at, _ in history:
-            if at < since and p in songs:
+        for p in {p for p, at, _ in history if at < since}:
+            if p in songs:
                 heard_before.update(sfold(n) for n in songs[p].artists)
     new_artists = {k for k in artist_plays if k not in heard_before} if days else set()
 
-    local_days = {local(at, tz).date() for _, at, _ in history if at <= now}
+    local_days = {_date(d) for d in {_day(at, tz) for _, at, _ in history if at <= now}}
     peak_hour = max(range(24), key=lambda h: (hours[h], -h)) if any(hours) else None
     peak_day = max(range(7), key=lambda d: (weekdays[d], -d)) if any(weekdays) else None
 
@@ -178,7 +192,7 @@ def summarize(history: list[tuple[str, float, str]], songs: dict[str, SongInfo],
     return {
         "period": period, "since": since, "until": now, "first_play": first,
         "totals": {"plays": len(now_plays), "minutes": minutes(now_plays), "songs": len(song_plays),
-                   "artists": len(artist_plays), "albums": len(album_plays), "days": len({local(at, tz).date() for _, at in now_plays}),
+                   "artists": len(artist_plays), "albums": len(album_plays), "days": len({_day(at, tz) for _, at in now_plays}),
                    "new_artists": len(new_artists)},
         "previous": {"plays": len(prev_plays), "minutes": minutes(prev_plays)} if days else None,
         "top_artists": [artist_out(k, n) for k, n in artist_plays.most_common(TOP)],

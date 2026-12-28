@@ -3,6 +3,7 @@
 
 import { $, ask, closeDialog, h, icon, openDialog, sentences, setKids } from "./dom.js";
 import { api } from "./api.js";
+import { apiInParts, jobNote } from "./inparts.js";
 import { els, isListener, plural, state, toast } from "./state.js";
 import { t as tr } from "./i18n.js";
 import { folderCache, loadFolder, navigate, renderSelectionBar } from "./browse.js";
@@ -846,7 +847,9 @@ export async function autoActionSettings() {
 /** Run tagger scripts on a folder or songs: what changes first, then written (one undo). */
 export async function runTaggerScripts(target, label) {
   let d;
-  try { d = await api("POST", "/api/tagger-scripts/run", { ...target, dry_run: true }); } catch (err) { toast(err.message, "error"); return; }
+  if (target.recursive) target = { ...target, start: 0 }; // a whole library: the server hands it out in parts
+  const looking = jobNote("Looking… {done} of {total} songs");
+  try { d = await apiInParts("POST", "/api/tagger-scripts/run", { ...target, dry_run: true }, { progress: looking.progress }); } catch (err) { toast(err.message, "error"); return; } finally { looking.end(); }
   if (!d.changes.length) { toast(d.errors.length ? d.errors[0].error : "The tagger scripts change nothing here."); return; }
   const show = (v) => (v === null ? "(removed)" : v.join("; "));
   const details = h("div", { class: "tagger-preview" }, d.changes.slice(0, 30).map((c) => h("div", { class: "preview-item" },
@@ -856,14 +859,15 @@ export async function runTaggerScripts(target, label) {
   const ok = await ask({ title: "Run tagger scripts", message: tr("{songs} in {where} will change.", { songs: plural(d.changes.length, "song"), where: label }),
     details, confirmLabel: tr("Write to {songs}", { songs: plural(d.changes.length, "song") }) });
   if (!ok) return;
+  const writing = jobNote("Writing… {done} of {total}");
   try {
-    const r = await api("POST", "/api/tagger-scripts/run", { ...target, dry_run: false });
+    const r = await apiInParts("POST", "/api/tagger-scripts/run", { ...target, dry_run: false }, { progress: writing.progress });
     toast(r.errors.length ? `Changed ${plural(r.changed, "song")}; ${r.errors.length} couldn't be: ${r.errors[0].error}`
       : `Changed ${plural(r.changed, "song")}. Activity can undo it.`, r.errors.length ? "error" : "success");
     refreshActivity();
     folderCache.clear();
     await loadFolder(state.path, { keepScroll: true });
-  } catch (err) { toast(err.message, "error"); }
+  } catch (err) { toast(err.message, "error"); } finally { writing.end(); }
 }
 
 function orgPreview(delay = 300) {

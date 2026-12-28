@@ -3,6 +3,7 @@
 
 import { $, closeDialog, h, openDialog, setKids } from "./dom.js";
 import { api } from "./api.js";
+import { apiInParts, lookingIn, writingOn } from "./inparts.js";
 import { changeLine, plural, state, toast } from "./state.js";
 import { folderCache, loadFolder } from "./browse.js";
 import { refreshActivity } from "./activity.js";
@@ -64,6 +65,8 @@ function previewSoon(wait = 300) {
 }
 
 const name = (p) => p.split("/").pop();
+// The pattern Codetta suggested for the first part, and how it read underscores, go for all of them.
+const asFirst = (b, d) => ({ ...b, pattern: d.pattern, underscores: d.underscores });
 
 async function preview() {
   const box = $("#names-preview");
@@ -71,8 +74,9 @@ async function preview() {
   const token = ++fn.token;
   setKids(box, h("p", { class: "hint mbx-wait" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Looking…"));
   try {
-    const d = await api("POST", "/api/tags/from-names", body(true));
-    if (token !== fn.token) return;
+    const d = await apiInParts("POST", "/api/tags/from-names", body(true),
+      { progress: lookingIn(box), stopped: () => token !== fn.token || !$("#names-dialog").open, carry: asFirst });
+    if (!d || token !== fn.token) return;
     fn.data = d;
     if (d.suggested && !fn.el.pattern.value) fn.el.pattern.value = d.pattern;
     if (!fn.underSet) fn.el.under.checked = !!d.underscores;
@@ -82,11 +86,11 @@ async function preview() {
       h("p", { class: "rep-count" }, d.changing ? changeLine(d)
         : d.matched ? `Nothing to change in ${plural(d.matched, "song")}: their tags already say this.` : "No file names fit this pattern."),
       d.suggested && d.matched ? h("p", { class: "hint" }, "Codetta picked the pattern that fits these files best. Change it if it's not right.") : null,
-      d.preview.length ? h("ul", { class: "rep-list" }, d.preview.map((p) => h("li", {},
+      d.preview.length ? h("ul", { class: "rep-list" }, d.preview.slice(0, 200).map((p) => h("li", {},
         h("span", { class: "rep-file", dir: "auto" }, name(p.path)),
         p.changes.map((ch) => h("span", { class: "rep-change" }, h("b", {}, fieldLabel(ch.key)), " ",
           ch.old ? [h("del", { dir: "auto" }, ch.old), " → "] : null, h("ins", { dir: "auto" }, ch.new)))))) : null,
-      d.changing > d.preview.length ? h("p", { class: "hint" }, `…and ${d.changing - d.preview.length} more`) : null,
+      d.changing > Math.min(200, d.preview.length) ? h("p", { class: "hint" }, `…and ${d.changing - Math.min(200, d.preview.length)} more`) : null,
       d.unmatched_count ? h("details", { class: "fn-unmatched" },
         h("summary", {}, d.unmatched_count === 1 ? "One file doesn't fit the pattern and will be left alone"
           : `${d.unmatched_count} files don't fit the pattern and will be left alone`),
@@ -102,7 +106,7 @@ async function apply() {
   const go = $("#names-apply");
   go.disabled = true; go.textContent = "Writing…";
   try {
-    const d = await api("POST", "/api/tags/from-names", body(false));
+    const d = await apiInParts("POST", "/api/tags/from-names", body(false), { progress: writingOn(go), carry: asFirst });
     closeDialog($("#names-dialog"));
     toast(d.failed ? `Changed ${d.changed}, ${d.failed} couldn't be changed` : `Filled in ${plural(d.changed, "song")}. Undo is in Activity.`,
       d.failed ? "error" : "success");

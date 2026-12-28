@@ -138,10 +138,6 @@ class Length:
         songs = d.get("songs")
         return cls(MAX_SONGS if songs == "all" else max(5, min(int(songs or SIZE), MAX_SONGS)))
 
-    def scaled(self, base: int) -> int:
-        """A mix that's usually ``base`` songs long out of ``SIZE``: the same share of this length."""
-        return self.songs if self.minutes else max(5, round(self.songs * base / SIZE))
-
 
 @dataclass
 class Recipe:
@@ -312,7 +308,7 @@ def build(songs: list[SongInfo], marks: dict[str, Mark], history: list[tuple[str
     out: list[Mix] = []
 
     if not off.issuperset(TIME_KEYS):
-        out += [m for m in _time_of_day(history, most_played, album_of, by_path, tz, rng, now, length.scaled(40)) if m.id not in off]
+        out += [m for m in _time_of_day(history, most_played, album_of, by_path, tz, rng, now, size) if m.id not in off]
 
     if "onrepeat" not in off:
         recent = Counter(p for p, at in history if at >= now - 30 * DAY)
@@ -345,7 +341,7 @@ def build(songs: list[SongInfo], marks: dict[str, Mark], history: list[tuple[str
         if gems:
             gems.sort()
             weekly("gems").shuffle(gems)
-            out.append(_mix("gems", "gems", "Forgotten Gems", NOTES["gems"], "weekly", _spread(gems, album_of, length.scaled(40))))
+            out.append(_mix("gems", "gems", "Forgotten Gems", NOTES["gems"], "weekly", _spread(gems, album_of, size)))
 
     plays_of = {p: m.plays for p, m in marks.items()}
     starred = {p for p, m in marks.items() if m.starred}
@@ -476,7 +472,7 @@ def _tops(history, by_path, album_of, now, tz, off, size) -> list[Mix]:
     return out
 
 
-def _time_of_day(history, most_played, album_of, by_path, tz, rng, now, size=40) -> list[Mix]:
+def _time_of_day(history, most_played, album_of, by_path, tz, rng, now, size=SIZE) -> list[Mix]:
     """What you play at each time of day, lately: every play counts, a recent one much more than an
     old one (``HALF_LIFE``). So a long history, such as one brought in from ListenBrainz, fills the
     quiet hours without drowning out the last few weeks. A time of day you rarely listen at says so,
@@ -499,6 +495,7 @@ def _time_of_day(history, most_played, album_of, by_path, tz, rng, now, size=40)
             plays[b] += 1
     pool = list(most_played[:200])
     rng("time").shuffle(pool)  # each part of the day takes its own slice of your most played (while learning)
+    pool += most_played[200:]  # a long mix goes on down the list
     for i, (key, name, _start_h, _end_h) in enumerate(TIMES):
         if learning or plays[key] < QUIET_PLAYS:
             paths = _spread(pool[i::4], album_of, size)
@@ -508,11 +505,13 @@ def _time_of_day(history, most_played, album_of, by_path, tz, rng, now, size=40)
             ranked = sorted(counts[key], key=lambda p: -(counts[key][p] + r.random() * 0.25))  # a little daily variety
             paths = _spread(ranked, album_of, size)
             desc = KNOWN[key]
-            if len(paths) < min(20, size):  # a quiet part of the day: more by the artists you play then
+            if len(paths) < size:  # fewer songs than the mix is long: more by the artists you play then
+                few = len(paths) < min(20, size)
                 artists = {by_path[p].artist_key for p in paths}
                 more = [p for p in most_played if p not in paths and by_path[p].artist_key in artists]
-                paths = _spread(paths + more, album_of, max(size * 3 // 4, len(paths)))
-                desc = f"{KNOWN[key]} {FEW}"
+                paths = _spread(paths + more, album_of, size)
+                if few:  # a quiet part of the day: the page says so
+                    desc = f"{KNOWN[key]} {FEW}"
         if paths:
             out.append(Mix(key, "time", name, _describe(desc, "daily"), paths, note=desc, updated="daily"))
     return out

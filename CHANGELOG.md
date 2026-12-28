@@ -2,6 +2,36 @@
 
 All notable changes to Codetta. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.25.5 (2026-12-27)
+
+- **Covers for your playlists.** Open a playlist and tap its cover to choose a photo or one of its songs' covers. If you save playlists as files, a picture with the same name beside one is used too, as Navidrome does: `Rock.jpeg` next to `Rock.m3u8`. Importing a playlist file brings the picture beside it. Your music apps show the same cover. (#72)
+
+## 0.25.4 (2026-12-27)
+
+- **Fix: tools on a big page stopped at 1,000 songs** without saying so. Fill a tag, Find & replace, Actions and the others under **More** now do every song on the page, or just the ones you ticked, and show how far they are. Run tagger scripts does your whole library at once too, where it used to refuse more than 5,000 songs. A big job is saved in groups of up to about 1,000 songs, each with its own Undo in Activity.
+
+## 0.25.3 (2026-12-27)
+
+- **Your libraries, one by one, in music apps.** With more than one library in your music folder, each is a music folder of its own in apps that can switch between them, and artists, albums, search, favourites and random songs all follow the one you pick. If you also have folders beside your libraries, “Music” is now just those, so pick “all” in the app to see everything. Thanks to [jpjpjunior](https://github.com/jpjpjunior) ([#42](https://github.com/gavndev/codetta/pull/42)).
+
+- **Fix: two quick taps zoomed the page in** on a phone, in the installed app too. They're just two taps now. Pinching still zooms.
+
+- **Hours for long music.** Albums, playlists and mixes over an hour say “1 hr 39 min” now, not “99 min”.
+
+- **Fix: some mixes were shorter than the length you chose.** The Morning, Afternoon, Evening and Night mixes and Forgotten Gems had 40 songs when Settings said 50. They're as long as you ask now, whenever there's enough music for it.
+
+- **Home and Stats open faster.** Home counted every play of the year each time it opened. On a library of 15,000 songs with 60,000 plays, Home is ready about seven times sooner and Stats takes less than half the time.
+
+- **Fix: memory grew with every tag edit.** Codetta kept older copies of its list of your library around, tens of megabytes each on a big one. They're let go as soon as there's a new one.
+
+- **Fix: a page you'd already opened could turn into an error** when the connection dropped for a moment. It stays on screen now.
+
+- **Fix: mixes could be too short for a whole day** when you opened Home while Codetta was still reading your library, after an update for example. They're made again once it's done. A song you move to another folder also stays in today's mixes.
+
+- **Fix: albums played in Codetta were missing from music apps' “most played” and “recently played”** when they had no MusicBrainz ID.
+
+- **Fix: picking up where you left off** came back at the wrong place when a song was in the queue twice, or when a music app had saved more than 1,000 songs.
+
 ## 0.25.2 (2026-12-25)
 
 - **Snow settles on the player.** With the holiday look and its snow on (the wreath at the bottom of Settings → About), a little snow gathers along the top of the player, and on "Resume playing from". It stops at a thin layer. Don't want it? **Shovel the player**, beside the snow's own switch.

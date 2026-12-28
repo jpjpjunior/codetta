@@ -98,28 +98,29 @@ class Library:
         """Turn a library-relative path into a real path, safely."""
         if "\x00" in relative or "\\" in relative:
             raise LibraryPathError("Invalid characters in path")
-        rel = PurePosixPath(relative.strip("/")) if relative.strip("/") else PurePosixPath()
-        if rel.is_absolute() or any(part in ("..", ".") for part in rel.parts):
+        # Split by hand: PurePosixPath says the same, but this runs for every song in every list.
+        parts = [part for part in relative.split("/") if part and part != "."]
+        if ".." in parts:
             raise LibraryPathError(f"Path must stay inside the music folder: {relative!r}")
-        if _WINDOWS and any(":" in part for part in rel.parts):
+        if _WINDOWS and any(":" in part for part in parts):
             # "D:/x/song.flac" would leave the music folder for another drive, and "song.flac:x"
             # names a hidden stream inside a file. Neither is ever a real name there.
             raise LibraryPathError(f"Path must stay inside the music folder: {relative!r}")
-        if any(len(part.encode("utf-8", "surrogateescape")) > 255 for part in rel.parts):
+        if any(len(part.encode("utf-8", "surrogateescape")) > 255 for part in parts):
             raise LibraryPathError("That name is too long: a file or folder name can be at most 255 bytes")
-        if rel.parts and rel.parts[0] in SPECIAL and music_only.get():
+        if parts and parts[0] in SPECIAL and music_only.get():
             raise LibraryPathError("Only the music folder is open to you")
-        if rel.parts and rel.parts[0] == INBOX:
+        if parts and parts[0] == INBOX:
             if self.inbox is None:
                 raise LibraryPathError("There's no inbox folder set up (CODETTA_INBOX_DIR)")
-            return self.inbox.joinpath(*rel.parts[1:])
-        if rel.parts and rel.parts[0] == REPLACED and self.replaced is not None:
-            return self.replaced.joinpath(*rel.parts[1:])
-        if rel.parts and rel.parts[0] == DELETED and self.deleted is not None:
-            return self.deleted.joinpath(*rel.parts[1:])
-        if rel.parts and rel.parts[0] in SPECIAL:  # an area that isn't set up here
-            raise LibraryPathError(f"Unknown folder: {rel.parts[0]}")
-        return self.root.joinpath(*rel.parts)
+            return self.inbox.joinpath(*parts[1:])
+        if parts and parts[0] == REPLACED and self.replaced is not None:
+            return self.replaced.joinpath(*parts[1:])
+        if parts and parts[0] == DELETED and self.deleted is not None:
+            return self.deleted.joinpath(*parts[1:])
+        if parts and parts[0] in SPECIAL:  # an area that isn't set up here
+            raise LibraryPathError(f"Unknown folder: {parts[0]}")
+        return self.root.joinpath(*parts)
 
     def own_folders(self, limit: int = 50) -> list[dict]:
         """The music folder's top-level folders that are a library of their own: another drive or share

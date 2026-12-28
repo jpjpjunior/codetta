@@ -5,7 +5,7 @@
 
 import { $, ask, closeDialog, h, icon, openDialog, setKids } from "./dom.js";
 import { api } from "./api.js";
-import { first, fmtDuration, plural, state, toast } from "./state.js";
+import { first, fmtDuration, fmtMinutes, plural, state, toast } from "./state.js";
 import { YOURS, folderCache, loadFolder, navigate } from "./browse.js";
 import { t as tr } from "./i18n.js";
 
@@ -24,10 +24,7 @@ const mm = { slot: 1, rec: null, opts: null, token: 0, timer: 0, saved: false, e
 const blank = (slot) => ({ slot, name: "", decades: [], years: null, genres: [], artists: [], artist_names: [],
   libraries: [], exclude_libraries: [], bpm: null, favour: "standard", fresh: "week", length: { songs: 50 } });
 
-const hours = (secs) => {
-  const m = Math.round(secs / 60);
-  return m >= 60 ? tr("{h} h {m} min", { h: Math.floor(m / 60), m: m % 60 }) : tr("{m} min", { m });
-};
+const hours = (secs) => fmtMinutes(secs / 60);
 
 /** Open the editor for a slot's mix (``recipe``: the saved one), or the first free slot. */
 export async function openMixMaker(recipe = null) {

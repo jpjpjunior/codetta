@@ -2,6 +2,7 @@
 // (while something plays) Up next and the lyrics in a panel on the right. Phones keep their own layout.
 // Part of Codetta's page; app.js is the entry point (see the note at its top).
 
+import { playlistCover } from "./playlistcover.js";
 import { $, h, icon, setKids } from "./dom.js";
 import { plural, state } from "./state.js";
 import { YOURS, hashFor } from "./browse.js";
@@ -53,7 +54,7 @@ function drawSide() {
       h("span", { class: "side-cover" }, mixCover(m.id, m.cover, 96)),
       h("span", { class: "side-list-text" }, h("b", { dir: "auto" }, tr(m.name)), h("i", { dir: "auto" }, m.subject || plural(m.count, "song"))))),
     ...(y.playlists || []).map((p) => h("a", { class: "side-list", href: hashFor(yoursKey("playlist", p.id)), title: p.name },
-      h("span", { class: "side-cover" }, p.first ? h("img", { src: `/api/art?path=${encodeURIComponent(p.first)}&size=96`, alt: "", loading: "lazy", decoding: "async" }) : icon("note")),
+      h("span", { class: "side-cover" }, playlistCover(p, 96)),
       h("span", { class: "side-list-text" }, h("b", { dir: "auto", translate: "no" }, p.name), h("i", {}, plural(p.tracks, "song"))))),
   ];
   setKids(side,

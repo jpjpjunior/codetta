@@ -27,6 +27,7 @@ import re
 import secrets
 import threading
 import time
+import weakref
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -46,6 +47,7 @@ EXTENSIONS = [{"name": "apiKeyAuthentication", "versions": [1]}, {"name": "formP
               {"name": "indexBasedQueue", "versions": [1]}]
 
 # Error codes from the Subsonic API.
+GENERIC = 0  # anything without a code of its own
 MISSING = 10  # required parameter is missing
 WRONG_LOGIN = 40  # wrong username or password
 TOKEN_NOT_SUPPORTED = 41
@@ -228,14 +230,16 @@ class Song:
     # What music apps are sent for this song, and the text a search looks in. Worked out the first
     # time they're asked for, then kept: a library nobody opens in a music app never builds them
     # (they were a third of the catalogue's memory, and half the time it took to build).
-    _cat: Catalog | None = field(default=None, repr=False, compare=False)
+    # Its catalogue, held loosely: songs and catalogue holding on to each other kept every replaced
+    # catalogue in memory (tens of MB for each tag edit) until Python's rare deep clean-up.
+    _cat: weakref.ref[Catalog] | None = field(default=None, repr=False, compare=False)
     _base: dict | None = field(default=None, repr=False, compare=False)
     _text: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def base(self) -> dict:
         if self._base is None:
-            self._base = self._cat._song_base(self)
+            self._base = self._cat()._song_base(self)
         return self._base
 
     @property
@@ -243,7 +247,7 @@ class Song:
         if self._text is None:
             t = self.track.get("tags") or {}
             self._text = " ".join(sfold(x) for x in (_first(t, "title"), _first(t, "artist"),
-                                                     self._cat.albums[self.album_id].name, self.path.rsplit("/", 1)[-1]) if x)
+                                                     self._cat().albums[self.album_id].name, self.path.rsplit("/", 1)[-1]) if x)
         return self._text
 
 
@@ -260,6 +264,10 @@ class Catalog:
         self._album_id_cache: dict[tuple[str, str, str, str, str], str] = {}
         self._album_genres: dict[str, set[str]] = {}
         self.built = time.time()
+        # What's worked out from a catalogue is kept with this, not with the catalogue itself, which would
+        # keep an old one in memory until somebody asks again.
+        self.key = object()
+        self.whole = True  # False: made while the library was still being read, so songs may be missing
         rows = list(rows)
         # A bonus song that isn't on the matched release has no release ID: it's still on the album it lies with.
         releases: dict[tuple[str, str, str], set[str]] = {}
@@ -268,10 +276,11 @@ class Catalog:
             if release := _mbid(tags, "musicbrainz_albumid"):
                 releases.setdefault(_beside(path, tags), set()).add(release)
         self._releases = {k: next(iter(v)) for k, v in releases.items() if len(v) == 1 and k[2]}
+        me = weakref.ref(self)
         for path, size, mtime, track in rows:
             if track.get("error"):
                 continue
-            self._add(path, size, mtime, track)
+            self._add(path, size, mtime, track, me)
         self._finish()
         self._artist_seen.clear()
         self._releases.clear()
@@ -296,7 +305,7 @@ class Catalog:
             a.sort = sort
         return a
 
-    def _add(self, path: str, size: int, mtime: float, track: dict) -> None:
+    def _add(self, path: str, size: int, mtime: float, track: dict, me: weakref.ref[Catalog]) -> None:
         tags = track.get("tags") or {}
         folder = path.rsplit("/", 1)[0] if "/" in path else ""
         album_name = _first(tags, "album")
@@ -308,7 +317,7 @@ class Catalog:
         album_id = self._album_id_cache.get(ck)
         if album_id is None:
             album_id = self._album_id_cache[ck] = album_id_of(path, tags, release)
-        song = Song(make_id("s", path), path, track, size or 0, (mtime or 0) / 1e9, album_id, self._artist_id(lead), _cat=self)
+        song = Song(make_id("s", path), path, track, size or 0, (mtime or 0) / 1e9, album_id, self._artist_id(lead), _cat=me)
         song.fp = fingerprint(tags, track.get("duration") or 0)
         song.added = self._added.get(path) or song.mtime
         self.songs[song.id] = song
@@ -674,8 +683,10 @@ class CatalogCache:
     asks while Codetta is still starting gets the music as soon as it's found, not seconds later."""
 
     def __init__(self, rows, signature, every: float = 5.0, on_build=None, added=None,
-                 scanning=None, scan_every: float = 30.0) -> None:
-        """``added``: a function giving path -> when it was added (core/added.py), read on every rebuild."""
+                 scanning=None, scan_every: float = 30.0, whole=lambda: True) -> None:
+        """``added``: a function giving path -> when it was added (core/added.py), read on every rebuild.
+        ``whole``: whether the index has read the whole library."""
+        self.whole = whole
         self.rows, self.signature, self.every, self.on_build, self.added = rows, signature, every, on_build, added
         self.scanning, self.scan_every = scanning, scan_every
         self._catalog: Catalog | None = None
@@ -687,7 +698,9 @@ class CatalogCache:
 
     def _build(self, sig) -> Catalog | None:
         try:
+            whole = self.whole()  # asked first: what's read after it is all there
             cat = Catalog(self.rows(), self.added() if self.added is not None else None)
+            cat.whole = whole
         except Exception:  # noqa: BLE001 - keep serving the last good catalogue, and try again later
             log.exception("Music apps: couldn't rebuild the library view")
             with self._lock:

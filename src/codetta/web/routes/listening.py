@@ -12,13 +12,14 @@ from collections import Counter
 from typing import Literal
 
 from fastapi import HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 
 from codetta.core.library import LibraryPathError
 from codetta.core.lastfm import HEX32, LastfmApp, LastfmError, LastfmScrobbler
 from codetta.core.listenbrainz import ListenBrainzError, Scrobbler
 from codetta.core.listening import Listening, moves_in
 from codetta.core.people import ForPerson, PerPerson, current_person
-from codetta.core import mixcovers
+from codetta.core import mixcovers, playlistcovers
 from codetta.core.albumfacts import album_facts
 from codetta.core import mixes as mixes_mod
 from codetta.core import smartplaylists as smart
@@ -247,9 +248,16 @@ def register(app, shared) -> None:
 
     owner_lastfm.on_problem = lastfm_problem
 
+    mix_cache: dict = {}  # person -> (day, settings, catalogue, [Mix], "new", whole library?); "new" follows the library separately
+
     def follow_moves(entry: dict) -> None:
         pairs = moves_in(entry.get("undo"))
         if pairs:
+            for hit in list(mix_cache.values()):  # today's mixes too, or a song would be gone from them until tomorrow
+                for old, new in pairs:
+                    for m in hit[3]:
+                        if old in m.paths:
+                            m.paths = [new if p == old else p for p in m.paths]
             for store in listening_hub.all():  # everyone's stars and playlists follow the file
                 store.move(pairs)
 
@@ -368,12 +376,13 @@ def register(app, shared) -> None:
                 tags = shared.engine.load_metadata(target).tags
             except Exception:  # noqa: BLE001 - count it anyway
                 tags = {}
-        from codetta.core.subsonic import artist_id, fingerprint, make_id
-        album_key = (f"mb\x1f{tags['musicbrainz_albumid'][0].lower()}" if tags.get("musicbrainz_albumid") else None)
-        also = [("r", artist_id((tags.get("albumartist") or tags.get("artist") or ["Unknown artist"])[0]))]
-        if album_key:
-            also.append(("a", make_id("a", album_key)))
-        album = album_of(body.path)
+        from codetta.core.subsonic import album_id_of, artist_id, fingerprint
+        # Its album and that album's artists, the same ones a play in a music app counts for.
+        album, artists = album_and_artists(body.path)
+        if album is None:  # not in the catalogue yet: what its own tags say
+            album = album_id_of(body.path, tags)
+            artists = [artist_id((tags.get("albumartist") or tags.get("artist") or ["Unknown artist"])[0])]
+        also = [("a", album), *(("r", a) for a in artists)]
         meta = song_meta(tags, track.get("duration"))
         if album in album_rules("untracked_albums"):
             return {"ok": True}  # an album this person doesn't track: no play, no scrobble, nothing kept
@@ -397,13 +406,17 @@ def register(app, shared) -> None:
     def quiet_albums() -> set[str]:
         return album_rules("quiet_albums")
 
-    def album_of(path: str) -> str | None:
+    def album_and_artists(path: str) -> tuple[str | None, list[str]]:
         try:
             from codetta.core.subsonic import make_id
-            song = shared.music_catalog.get().songs.get(make_id("s", path))
+            cat = shared.music_catalog.get()
+            song = cat.songs.get(make_id("s", path))
         except Exception:  # noqa: BLE001 - no catalogue yet: everything goes everywhere as usual
-            return None
-        return song.album_id if song else None
+            return None, []
+        return (song.album_id, list(cat.albums[song.album_id].artist_ids)) if song else (None, [])
+
+    def album_of(path: str) -> str | None:
+        return album_and_artists(path)[0]
 
     shared.share(quiet_albums=quiet_albums, album_rules=album_rules)
 
@@ -467,11 +480,17 @@ def register(app, shared) -> None:
         if not q:
             return {"tracks": [], "current": 0, "position": 0, "changed": 0, "device": ""}
         paths, current, position, changed, client = q
-        playing = paths[current] if current is not None and 0 <= current < len(paths) else None
-        kept = existing(paths)[:MAX_PATHS_PER_REQUEST]  # songs deleted or moved since just drop out
-        tracks = [t.model_dump() for t in shared.tracks_out(kept) if not t.error]
-        at = next((i for i, t in enumerate(tracks) if t["path"] == playing), 0)
-        return {"tracks": tracks, "current": at, "position": (position / 1000 if playing and tracks and tracks[at]["path"] == playing else 0),
+        at = current if current is not None and 0 <= current < len(paths) else None
+        # A music app's queue can be longer than the page takes: from a little before the song that's playing.
+        start = max(0, min((at or 0) - 100, len(paths) - MAX_PATHS_PER_REQUEST))
+        window = paths[start:start + MAX_PATHS_PER_REQUEST]
+        playing = None if at is None else paths[at]
+        there = set(existing(list(dict.fromkeys(window))))  # songs deleted or moved since just drop out
+        found = {t.path: t for t in shared.tracks_out(list(there)) if not t.error}
+        tracks = [found[p].model_dump() for p in window if p in found]
+        # By its place, not its name: the same song can be in the queue twice.
+        here = sum(1 for p in window[:at - start] if p in found) if playing in found else 0
+        return {"tracks": tracks, "current": here, "position": position / 1000 if playing in found else 0,
                 "changed": changed, "device": client}
 
     @app.put("/api/queue")
@@ -483,13 +502,15 @@ def register(app, shared) -> None:
         before = listening.queue()
         known = set(before[0]) if before else set()
         fresh = set(existing([p for p in dict.fromkeys(body.paths) if p not in known]))
-        paths = [p for p in body.paths if p in known or p in fresh]
+        good = known | fresh
+        paths = [p for p in body.paths if p in good]
         playing = body.paths[body.current] if body.current < len(body.paths) else None
-        current = paths.index(playing) if playing in paths else 0
-        listening.save_queue(paths, current if paths else None, int(body.position * 1000) if playing in paths else 0,
+        # By its place, not its name: the same song can be in the queue twice.
+        current = sum(1 for p in body.paths[:body.current] if p in good) if playing in good else 0
+        listening.save_queue(paths, current if paths else None, int(body.position * 1000) if playing in good else 0,
                              body.device.strip() or "Codetta")
         if body.playing is not None:
-            shown = body.playing and playing in paths and album_of(playing) not in album_rules("untracked_albums")
+            shown = body.playing and playing in good and album_of(playing) not in album_rules("untracked_albums")
             listening.playing_here(body.device.strip() or "Codetta", playing if shown else None)
         q = listening.queue()
         return {"changed": q[3] if q else 0}
@@ -521,8 +542,8 @@ def register(app, shared) -> None:
         except Exception:  # noqa: BLE001 - Your music still shows lists and playlists
             return {"albums": [], "songs": [], "genres": [], "genre_songs": {}, "genre_albums": {},
                     "recent_albums": [], "updated_albums": [], "recent_songs": [], "updated_songs": []}
-        if memo.get("cat") is not cat:
-            memo["cat"], memo["lib"] = cat, tagged_library(cat)
+        if memo.get("cat") is not cat.key:
+            memo["cat"], memo["lib"] = cat.key, tagged_library(cat)
         return memo["lib"]
 
     def albums_by_folder() -> dict[str, list[str]]:
@@ -583,9 +604,40 @@ def register(app, shared) -> None:
             out.append({"id": aid, "name": name, "folder": folder})
         return out
 
+    # ---- Playlist covers (core/playlistcovers.py): a picture of your own, or the one beside its saved
+    # file (routes/playlists.py). Without either, the page and music apps show its first song's.
+
+    def playlist_cover_key(pl, own: dict[int, str] | None = None) -> str:
+        """What the cover's address carries: it changes when the cover does. "" when it has none of its own."""
+        own = listening.playlist_cover_keys() if own is None else own
+        return own.get(pl.id) or shared.playlist_file_cover(pl)[0]
+
+    def art_bytes(path: str) -> bytes | None:
+        """A song's cover: the one inside it, else its folder's."""
+        try:
+            found = shared.engine.read_artwork(library.resolve(path))
+        except Exception:  # noqa: BLE001 - a file that went away
+            return None
+        return found.data if found is not None else shared.folder_cover(path)[0]
+
+    def playlist_cover(pl, size: int | None) -> bytes | None:
+        """A playlist's own cover as a JPEG (None: it has none, or its file isn't a picture)."""
+        mine = listening.playlist_cover_keys().get(pl.id)
+        key, file = (mine, None) if mine else shared.playlist_file_cover(pl)
+        if not key:
+            return None
+        try:
+            return cover_store.get(key, size, lambda: playlistcovers.own(file.read_bytes()) if file else listening.playlist_cover(pl.id))
+        except (OSError, playlistcovers.CoverError):
+            return None
+
+    shared.share(playlist_cover=playlist_cover, playlist_cover_key=playlist_cover_key)
+
     def summary() -> dict:
         songs = listening.marks().get("s", {})
-        lists = [{"id": pl.id, "name": pl.name, "tracks": len(pl.paths), "changed": pl.changed, "first": pl.paths[0] if pl.paths else None}
+        own_covers = listening.playlist_cover_keys()
+        lists = [{"id": pl.id, "name": pl.name, "tracks": len(pl.paths), "changed": pl.changed, "first": pl.paths[0] if pl.paths else None,
+                  "cover": playlist_cover_key(pl, own_covers)}
                  for pl in listening.playlists()]
         return {"starred": sum(1 for m in songs.values() if m.starred), "played": sum(1 for m in songs.values() if m.plays),
                 "starred_albums": len(favourite_albums()), "starred_artists": len(starred_ids("r")), "playlists": lists}
@@ -609,8 +661,6 @@ def register(app, shared) -> None:
                 "starred": [t["path"] for t in tracks if t["path"] in songs and songs[t["path"]].starred]}
 
     # ---- Mixes: playlists that build themselves (core/mixes.py) ----------------------------------------
-
-    mix_cache: dict = {}  # person -> (day, settings, catalogue, [Mix]); "new" follows the library separately
 
     def mix_settings() -> dict:
         d = listening.pref("mixes", {}) or {}
@@ -641,7 +691,7 @@ def register(app, shared) -> None:
         return cfg["zone"] or cfg["tz"]
 
     def mix_songs(cat) -> list:
-        if memo.get("mix_songs_cat") is not cat:
+        if memo.get("mix_songs_cat") is not cat.key:
             out = []
             for s in cat.songs.values():
                 a = cat.albums.get(s.album_id)
@@ -654,7 +704,7 @@ def register(app, shared) -> None:
                                               list(a.genres) if a else [], a.year if a else None, s.added,
                                               float(s.track.get("duration") or 0), bpm if 20 <= bpm <= 400 else 0.0,
                                               tuple(dict.fromkeys([s.artist_id, *(a.artist_ids if a else [])]))))
-            memo["mix_songs_cat"], memo["mix_songs"] = cat, out
+            memo["mix_songs_cat"], memo["mix_songs"] = cat.key, out
         return list(memo["mix_songs"])
 
     # ---- Smart playlists (.nsp rules, core/smartplaylists.py) -------------------------------------------
@@ -729,7 +779,7 @@ def register(app, shared) -> None:
                         "name": got.name if got else str(d.get("file") or "Smart playlist")})
         return out
 
-    smart_cache: dict = {}  # who -> (signature, when, mixes, counts)
+    smart_cache: dict = {}  # who -> (signature, when, mixes, counts, catalogue, marks)
 
     def smart_mixes() -> tuple[list, dict]:
         """This person's smart playlists as mixes (the empty ones left out), and each one's song count."""
@@ -743,10 +793,10 @@ def register(app, shared) -> None:
         marks = listening.marks()
         now = time.time()
         day = mixes_mod.day_key(now, clock(mix_settings()))
-        sig = (id(cat), id(marks), day, tuple((s["id"], repr(s["rules"].dump())) for s in sources))
+        sig = (day, tuple((s["id"], repr(s["rules"].dump())) for s in sources))
         who = current_person.get() or ""
         hit = smart_cache.get(who)
-        if hit and hit[0] == sig and now - hit[1] < 60:
+        if hit and hit[0] == sig and hit[4] is cat.key and hit[5] is marks and now - hit[1] < 60:
             return list(hit[2]), hit[3]
         lists: dict = {}
         if any(s["rules"].uses_playlists() for s in sources):
@@ -784,7 +834,7 @@ def register(app, shared) -> None:
             r = s["rules"]
             note = r.comment or "A smart playlist: its rules pick the songs, and it keeps up as you listen."
             out.append(mixes_mod.Mix(s["id"], "smart", r.name, note, paths, note=note))
-        smart_cache[who] = (sig, now, out, counts)
+        smart_cache[who] = (sig, now, out, counts, cat.key, marks)
         return [m for m in out if m.paths], counts
 
     shared.share(rescan_smart=lambda: look_for_nsp(True))
@@ -921,24 +971,27 @@ def register(app, shared) -> None:
         length = mixes_mod.Length.read(cfg["length"])
         sig = (tz, tuple(sorted(cfg["off"])), repr(cfg["length"]), repr([r.dump() for r in mine]))
         hit = mix_cache.get(who)
-        if hit is None or hit[0] != day or hit[1] != sig:
+        # Made while the library was still being read (after an update, or on the first day): made again once
+        # it's all there, or they'd stay as short as they were until tomorrow.
+        early = hit is not None and not hit[5] and cat.whole
+        if hit is None or hit[0] != day or hit[1] != sig or early:
             if not build:
                 return []
             songs = mix_songs(cat)
             marks = {p: mixes_mod.Mark(m.plays, m.starred, m.last_played) for p, m in listening.marks().get("s", {}).items()}
             history = [(p, at) for p, at, _c in listening.play_history(since=mixes_mod.history_since(now, tz))]
             built = mixes_mod.build(songs, marks, history, now, tz, off=set(cfg["off"]) | {"new"}, length=length, recipes=mine)
-            hit = mix_cache[who] = (day, sig, None, built, None)
+            hit = mix_cache[who] = (day, sig, None, built, None, cat.whole)
         out = list(hit[3])
         if "new" not in cfg["off"]:
-            if hit[2] is not cat and build:  # the library changed: the newest music again
-                hit = mix_cache[who] = (hit[0], hit[1], cat, hit[3], mixes_mod.new_mix(mix_songs(cat), length))
+            if hit[2] is not cat.key and build:  # the library changed: the newest music again
+                hit = mix_cache[who] = (hit[0], hit[1], cat.key, hit[3], mixes_mod.new_mix(mix_songs(cat), length), hit[5])
             at = 0 if not out else next((i for i, m in enumerate(out) if m.family not in ("custom", "time", "onrepeat", "rediscover", "essentials")), len(out))
             out[at:at] = hit[4] or []
         from codetta.core.subsonic import make_id
         cat_songs = cat.songs
-        for m in out:
-            m.paths = [p for p in m.paths if make_id("s", p) in cat_songs]  # a song deleted since this morning
+        # Without a song deleted since this morning. Copies: one that's only on its way to another folder comes back.
+        out = [dataclasses.replace(m, paths=[p for p in m.paths if make_id("s", p) in cat_songs]) for m in out]
         return [m for m in out if m.paths] + smart_now
 
     cover_store = mixcovers.CoverStore(settings.config_dir / "mix-covers")
@@ -1035,20 +1088,20 @@ def register(app, shared) -> None:
         from codetta.core.suggest import Suggester
         cat = shared.music_catalog.get()
         with suggest_lock:
-            if suggest_cache["cat"] is cat or suggest_cache["building"] is cat:
+            if suggest_cache["cat"] is cat.key or suggest_cache["building"] is cat.key:
                 return suggest_cache["s"] or Suggester(cat, top_folders(settings.music_dir))
             if suggest_cache["s"] is not None:
-                suggest_cache["building"] = cat
+                suggest_cache["building"] = cat.key
 
                 def build() -> None:
                     built = Suggester(cat, top_folders(settings.music_dir))
                     with suggest_lock:
-                        suggest_cache.update(s=built, cat=cat, building=None)
+                        suggest_cache.update(s=built, cat=cat.key, building=None)
                 threading.Thread(target=build, name="search-suggest", daemon=True).start()
                 return suggest_cache["s"]
         built = Suggester(cat, top_folders(settings.music_dir))  # the first time: nothing to answer with yet
         with suggest_lock:
-            suggest_cache.update(s=built, cat=cat)
+            suggest_cache.update(s=built, cat=cat.key)
         return built
 
     @app.get("/api/search/suggest")
@@ -1300,6 +1353,7 @@ def register(app, shared) -> None:
             if pl is None:
                 raise HTTPException(404, "That playlist is gone")
             paths, name = pl.paths, pl.name
+            extra = {"cover": playlist_cover_key(pl), "own_cover": pl.id in listening.playlist_cover_keys()}
         else:
             raise HTTPException(404, "Nothing here")
         paths = existing(paths)
@@ -1454,6 +1508,42 @@ def register(app, shared) -> None:
             listening.replace_playlist(pid, body.order + list(missing.elements()), name=body.name)
             return summary()
         listening.update_playlist(pid, name=body.name, add=checked(body.add), remove_paths=body.remove)
+        return summary()
+
+    @app.get("/api/playlists/{pid}/cover")
+    def get_playlist_cover(pid: int, size: int = Query(600, ge=16, le=2000), v: str = Query("", max_length=40)) -> Response:
+        """A playlist's cover. ``v`` is its key from the overview: another when it changes, so the browser
+        can keep each one."""
+        pl = listening.playlist(pid)
+        data = playlist_cover(pl, size) if pl else None
+        if data is None:
+            raise HTTPException(404, "That playlist has no cover")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=604800, immutable" if v else "private, no-cache"})
+
+    @app.put("/api/playlists/{pid}/cover")
+    async def put_playlist_cover(pid: int, request: Request, path: str = Query("", max_length=MAX_PATH_CHARS)) -> dict:
+        """A cover of your own: the body is a picture (the page crops and shrinks it first), or ``path``
+        names a song whose cover to use."""
+        data = await request.body()  # its size is capped by GuardMiddleware
+
+        def save() -> dict:
+            if listening.playlist(pid) is None:
+                raise HTTPException(404, "That playlist is gone")
+            picture = art_bytes(checked([path])[0]) if path else data
+            if not picture:
+                raise HTTPException(422, "That song has no cover." if path else "Send a picture.")
+            try:
+                listening.set_playlist_cover(pid, playlistcovers.own(picture))
+            except playlistcovers.CoverError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return summary()
+        return await run_in_threadpool(save)
+
+    @app.delete("/api/playlists/{pid}/cover")
+    def delete_playlist_cover(pid: int) -> dict:
+        """Without the picture you chose: the one beside its file, or its first song's."""
+        if not listening.set_playlist_cover(pid, None):
+            raise HTTPException(404, "That playlist is gone")
         return summary()
 
     @app.delete("/api/playlists/{pid}")

@@ -5,6 +5,7 @@
 
 import { $, closeDialog, h, openDialog, setKids } from "./dom.js";
 import { api } from "./api.js";
+import { apiInParts, lookingIn, writingOn } from "./inparts.js";
 import { changeLine, plural, state, toast } from "./state.js";
 import { folderCache, loadFolder } from "./browse.js";
 import { refreshActivity } from "./activity.js";
@@ -91,19 +92,19 @@ async function preview() {
   const token = ++ft.token;
   setKids(box, h("p", { class: "hint mbx-wait" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Looking…"));
   try {
-    const d = await api("POST", "/api/tracks/format", body(true));
-    if (token !== ft.token) return;
+    const d = await apiInParts("POST", "/api/tracks/format", body(true), { progress: lookingIn(box), stopped: () => token !== ft.token || !$("#filltag-dialog").open });
+    if (!d || token !== ft.token) return;
     go.disabled = !d.changing;
     go.textContent = d.changing ? `Fill ${plural(d.changing, "song")}` : "Fill";
     setKids(box,
       h("p", { class: "rep-count" }, changeLine(d)),
       d.empty ? h("p", { class: "hint" }, d.empty === 1 ? "1 song keeps its tag: the pattern came out empty for it."
         : `${d.empty} songs keep their tag: the pattern came out empty for them.`) : null,
-      d.preview.length ? h("ul", { class: "rep-list" }, d.preview.map((p) => h("li", {},
+      d.preview.length ? h("ul", { class: "rep-list" }, d.preview.slice(0, 200).map((p) => h("li", {},
         h("span", { class: "rep-file", dir: "auto" }, p.path.split("/").pop()),
         p.changes.map((ch) => h("span", { class: "rep-change" }, h("b", {}, fieldLabel(ch.key)), " ",
           ch.old ? [h("del", { dir: "auto" }, ch.old), " → "] : null, h("ins", { dir: "auto" }, ch.new)))))) : null,
-      d.changing > d.preview.length ? h("p", { class: "hint" }, `…and ${d.changing - d.preview.length} more`) : null);
+      d.changing > Math.min(200, d.preview.length) ? h("p", { class: "hint" }, `…and ${d.changing - Math.min(200, d.preview.length)} more`) : null);
   } catch (err) {
     if (token !== ft.token) return;
     go.disabled = true;
@@ -115,7 +116,7 @@ async function apply() {
   const go = $("#filltag-apply");
   go.disabled = true; go.textContent = "Writing…";
   try {
-    const d = await api("POST", "/api/tracks/format", body(false));
+    const d = await apiInParts("POST", "/api/tracks/format", body(false), { progress: writingOn(go) });
     closeDialog($("#filltag-dialog"));
     toast(d.failed ? `Changed ${d.changed}, ${d.failed} couldn't be changed` : `Filled in ${plural(d.changed, "song")}. Undo is in Activity.`,
       d.failed ? "error" : "success");

@@ -5,7 +5,7 @@
 
 import { $, h, openDialog, setKids } from "./dom.js";
 import { api } from "./api.js";
-import { state, toast } from "./state.js";
+import { fmtMinutes, state, toast } from "./state.js";
 import { playAll } from "./player.js";
 import { currentLanguage, t as tr } from "./i18n.js";
 import { artistAvatar } from "./artists.js";
@@ -224,7 +224,7 @@ function cards(w) {
     const when = new Date(s.start * 1000);
     out.push({ body: [
       kicker("Your longest session"),
-      huge(s.minutes >= 120 ? tr("{h} hours", { h: num(Math.round(s.minutes / 60)) }) : tr("{m} min", { m: s.minutes })),
+      huge(s.minutes >= 120 ? tr("{h} hours", { h: num(Math.round(s.minutes / 60)) }) : fmtMinutes(s.minutes)),
       sub(tr("On {date} from {time}: {n} songs without a break.", { n: num(s.songs),
         date: when.toLocaleDateString(currentLanguage(), { month: "long", day: "numeric" }),
         time: when.toLocaleTimeString(currentLanguage(), { hour: "numeric", minute: "2-digit" }) })),

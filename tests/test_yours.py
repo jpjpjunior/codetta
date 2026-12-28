@@ -332,6 +332,40 @@ def test_the_queue_is_saved_and_picked_up_again(tmp_path):
         assert c.put("/api/queue", json={"paths": ["x"] * 1001}).status_code == 422
 
 
+def test_a_song_that_is_in_the_queue_twice_is_picked_up_at_the_right_one(tmp_path):
+    """The queue came back at the first copy of a song, so what was played in between played again."""
+    music = tmp_path / "music" / "Band"
+    music.mkdir(parents=True)
+    for n in ("01", "02", "03"):
+        shutil.copy2(FIXTURES_DIR / "sample.flac", music / f"{n}.flac")
+    a, b, c3 = (f"Band/{n}.flac" for n in ("01", "02", "03"))
+    with TestClient(create_app(Settings(music_dir=tmp_path / "music", config_dir=tmp_path / "config", auth=False))) as c:
+        wait_for_index(c, 3)
+        c.put("/api/queue", json={"paths": [a, "Band/nope.flac", b, a, c3], "current": 3, "position": 9})
+        q = c.get("/api/queue").json()
+        assert [t["path"] for t in q["tracks"]] == [a, b, a, c3] and q["current"] == 2 and q["position"] == 9
+        (music / "02.flac").unlink()  # one before it goes: still the second copy
+        q = c.get("/api/queue").json()
+        assert [t["path"] for t in q["tracks"]] == [a, a, c3] and q["current"] == 1 and q["position"] == 9
+
+
+def test_a_long_queue_from_a_music_app_is_picked_up_where_it_was(tmp_path):
+    """Only the first thousand songs came back, so further along than that it started from the top."""
+    from codetta.core.listening import Listening
+    music = tmp_path / "music" / "Band"
+    music.mkdir(parents=True)
+    for n in range(3):
+        shutil.copy2(FIXTURES_DIR / "sample.flac", music / f"{n}.flac")
+    paths = [f"Band/{i % 3}.flac" for i in range(1600)]
+    with TestClient(create_app(Settings(music_dir=tmp_path / "music", config_dir=tmp_path / "config", auth=False))) as c:
+        wait_for_index(c, 3)
+        other = Listening(tmp_path / "config" / "listening.sqlite3")
+        for at, start in ((1300, 600), (700, 600), (50, 0), (1599, 600)):
+            other.save_queue(paths, at, 30_000, "Narjo")
+            q = c.get("/api/queue").json()
+            assert [t["path"] for t in q["tracks"]] == paths[start:start + 1000] and q["current"] == at - start and q["position"] == 30
+
+
 def test_a_library_folder_knows_its_album_page(client):
     engine = MetadataEngine()
     for n in (1, 2, 3):

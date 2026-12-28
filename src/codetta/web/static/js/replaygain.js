@@ -3,12 +3,15 @@
 
 import { $, closeDialog, h, openDialog, setKids } from "./dom.js";
 import { api } from "./api.js";
+import { apiInParts, writingOn } from "./inparts.js";
 import { plural, state, toast } from "./state.js";
 import { folderCache, loadFolder } from "./browse.js";
 import { refreshActivity } from "./activity.js";
 import { t as tr } from "./i18n.js";
 
 const rg = { target: null, label: "", mode: "album", data: null, token: 0 };
+
+const MEASURE = 100; // songs in one request: measuring takes a second or two each
 
 export const replayGainReady = () => !!state.status?.replaygain;
 
@@ -46,8 +49,10 @@ async function measure() {
   setKids($("#rg-foot"), h("span", { class: "spacer" }), h("button", { class: "btn", type: "button", "data-close": true }, "Cancel"),
     h("button", { class: "btn primary", type: "button", disabled: true }, "Write ReplayGain"));
   try {
-    const d = await api("POST", "/api/replaygain", { ...rg.target, mode: rg.mode, dry_run: true });
-    if (token !== rg.token) return;
+    const d = await apiInParts("POST", "/api/replaygain", { ...rg.target, mode: rg.mode, dry_run: true }, { size: MEASURE,
+      stopped: () => token !== rg.token || !$("#rg-dialog").open,
+      progress: (done, total) => { const p = $("#rg-body .mbx-wait"); if (p) p.lastChild.textContent = tr("Measuring loudness… {done} of {total} songs", { done, total }); } });
+    if (!d || token !== rg.token) return;
     rg.data = d;
     render();
   } catch (err) {
@@ -64,7 +69,7 @@ function render() {
   // Only tracks with a gain get one written: a silent track has none.
   const writable = d.albums.reduce((n, a) => n + a.tracks.filter((t) => t.gain).length, 0);
   setKids($("#rg-body"), intro(),
-    h("div", { class: "rg-results" }, d.albums.map((a) => h("section", { class: "rg-album" },
+    h("div", { class: "rg-results" }, d.albums.slice(0, 200).map((a) => h("section", { class: "rg-album" },
       rg.mode === "album" ? h("div", { class: "rg-album-head" },
         h("strong", { dir: "auto" }, name(a.folder) || "Library"),
         h("span", { class: "rg-gain" }, a.gain || "—"), h("span", { class: "hint" }, lufs(a.loudness))) : null,
@@ -87,7 +92,7 @@ async function apply() {
   const go = $("#rg-apply");
   go.disabled = true; go.textContent = "Writing…";
   try {
-    const d = await api("POST", "/api/replaygain", { ...rg.target, mode: rg.mode, dry_run: false });
+    const d = await apiInParts("POST", "/api/replaygain", { ...rg.target, mode: rg.mode, dry_run: false }, { size: MEASURE, progress: writingOn(go) });
     closeDialog($("#rg-dialog"));
     toast(d.write_failed ? `Wrote ReplayGain to ${d.changed}, ${d.write_failed} couldn't be changed`
       : `ReplayGain written to ${plural(d.changed, "song")}. Undo is in Activity.`, d.write_failed ? "error" : "success");

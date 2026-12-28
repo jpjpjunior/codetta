@@ -153,6 +153,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 
 html {
+  touch-action: manipulation; /* two quick taps are two taps, not a zoom; pinching still zooms, for whoever needs it */
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   scrollbar-color: var(--border-strong) transparent;
@@ -1423,6 +1424,7 @@ input[role="switch"]:focus-visible { outline: 2px solid var(--accent); outline-o
 .toast.error { color: var(--danger); }
 .toast-icon { display: inline-flex; vertical-align: -3px; margin-right: 8px; color: var(--success); }
 .toast-icon svg { width: 16px; height: 16px; stroke-width: 2.2; }
+.toast .spinner { margin-right: 10px; vertical-align: -2px; }
 .act-icon svg { width: 11px; height: 11px; stroke-width: 2.6; }
 
 /* ---- Motion ---------------------------------------------------------------------------------------- */
@@ -5993,3 +5995,15 @@ button.ibx-open { cursor: pointer; }
 .ps-lrc-btn.primary { background: var(--accent); color: #fff; border-color: transparent; margin-left: auto; }
 .ps-lrc-btn:disabled { opacity: 0.5; cursor: default; }
 
+
+/* ---- A playlist's cover (js/playlistcover.js) ---- */
+button.pl-cover { cursor: pointer; position: relative; }
+.pl-cover-edit { position: absolute; right: 10px; bottom: 10px; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  background: rgb(0 0 0 / 0.55); color: #fff; }
+.yours-album-cover .pl-cover-edit svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+@media (hover: hover) { button.pl-cover:hover img { filter: brightness(0.88); } }
+.pl-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 10px; max-height: 50vh; overflow-y: auto; padding: 4px; }
+.pl-pick-one { padding: 0; border: 0; background: none; border-radius: 10px; overflow: hidden; aspect-ratio: 1; cursor: pointer; outline: 3px solid transparent; outline-offset: 1px; }
+.pl-pick-one img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pl-pick-one[aria-checked="true"] { outline-color: var(--accent); }
+@media (max-width: 760px) { .yours-pl-page .yours-tools { justify-content: center; } }

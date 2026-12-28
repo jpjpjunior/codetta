@@ -3,6 +3,7 @@
 
 import { $, ask, closeDialog, coverRatio, drawInBatches, fitCover, floatMenu, h, icon, openDialog, replay, setKids } from "./dom.js";
 import { api } from "./api.js";
+import { PART, apiInParts, jobNote, lookingIn, writingOn } from "./inparts.js";
 import { connectionOn } from "./setup.js";
 import { t as tr } from "./i18n.js";
 import { THUMB, TILE, changeLine, els, first, fmtDuration, fmtLabel, isListener, isSpecialPath, plural, runtime, state, toast, trackNo } from "./state.js";
@@ -73,37 +74,43 @@ const isArtistFolder = (f) => {
 /** The folder page's batch tools (icon buttons on computers, a "…" menu on phones). */
 function folderTools(f) {
   if (isListener()) return []; // every folder tool changes files: the owner's
-  const target = (f.search || f.yours) ? { paths: f.tracks.map((t) => t.path).slice(0, 1000) } : { folder: state.path };
-  const label = (f.search || f.yours) ? plural(Math.min(f.tracks.length, 1000), f.yours ? "song" : "result") : "this folder";
+  // Worked out as a tool is pressed: the songs that are ticked, or else every song on the page.
+  const on = (tool, folder = { folder: state.path }) => () => {
+    const ticked = [...state.selected];
+    if (ticked.length) { tool({ paths: ticked }, plural(ticked.length, "selected song")); return; }
+    const all = f.tracks.map((t) => t.path);
+    if (f.search || f.yours) tool({ paths: all }, plural(all.length, f.yours ? "song" : "result"));
+    else tool(!folder.recursive && all.length > PART ? { paths: all } : folder, "this folder");
+  };
   return [
     (f.tracks.length || f.folders.length) && !(f.search || f.yours) && !f.mb ? { icon: "layers", label: "Organize", run: openOrganize, primary: true,
       title: "Rename and move files into folders from their tags (you see everything first)" } : null,
-    f.tracks.length ? { icon: "replace", label: "Find & replace", run: () => openReplace(target, label), primary: true, group: "Fix tags",
+    f.tracks.length ? { icon: "replace", label: "Find & replace", run: on(openReplace), primary: true, group: "Fix tags",
       title: "Find & replace in the tags of these songs (you see every change first)" } : null,
     replayGainReady() && (f.tracks.length || (f.folders.length && !(f.search || f.yours) && !f.mb)) && !f.mb
-      ? { icon: "volume", label: "ReplayGain", group: "Fix tags", run: () => openReplayGain((f.search || f.yours) ? target : { folder: state.path }, label),
+      ? { icon: "volume", label: "ReplayGain", group: "Fix tags", run: on(openReplayGain),
         title: "Even out the volume: measure loudness and write ReplayGain tags (you see every value first)" } : null,
-    f.tracks.length && !f.mb ? { icon: "copy", label: "Copy tags", group: "Fix tags", run: () => copySelected(songsOf(f)),
+    f.tracks.length && !f.mb ? { icon: "copy", label: "Copy tags", group: "Fix tags", run: () => copySelected(songsOf(f).slice(0, PART)),
       title: "Pick tags from these songs to paste onto others" } : null,
     f.tracks.length && !f.mb && state.clipboard ? { icon: "paste", label: `Paste ${plural(Object.keys(state.clipboard.tags).length, "tag")}`, group: "Fix tags",
       run: () => pasteSelected(songsOf(f)), title: "Paste the copied tags onto every song here (you see them first)" } : null,
-    f.tracks.length ? { icon: "tag", label: "Tags from file names", group: "Fix tags", run: () => openFromNames(target, label),
+    f.tracks.length ? { icon: "tag", label: "Tags from file names", group: "Fix tags", run: on(openFromNames),
       title: "Fill in tags from file and folder names with a pattern (you see every change first)" } : null,
-    f.tracks.length ? { icon: "tag", label: "Fill a tag", group: "Fix tags", run: () => openFillTag(target, label),
+    f.tracks.length ? { icon: "tag", label: "Fill a tag", group: "Fix tags", run: on(openFillTag),
       title: "Fill one tag from the others with a pattern, like sort names from $swapprefix({albumartist}) (you see every change first)" } : null,
-    f.tracks.length && !(f.search || f.yours) ? { icon: "paste", label: "Paste a tracklist", group: "Fix tags", run: () => openTracklist({ folder: state.path }, label),
+    f.tracks.length && !(f.search || f.yours) ? { icon: "paste", label: "Paste a tracklist", group: "Fix tags", run: on(openTracklist),
       title: "Titles and numbers from a tracklist you paste (Discogs, Bandcamp, Wikipedia…), paired with the files" } : null,
     // On an album's own page too: that's where people look for what to do with its cover.
     (f.tracks.length || f.folders.length) && !f.search && (!f.yours || f.yours.view === "album") && !f.mb
-      ? { icon: "folder", label: "Save covers as files", group: f.yours ? "Fix tags" : "Folder", run: () => openCoverExport(target, label),
+      ? { icon: "folder", label: "Save covers as files", group: f.yours ? "Fix tags" : "Folder", run: on(openCoverExport),
         title: "Save the cover as cover.jpg in the album's folder, and take it out of the songs to make them smaller if you like" } : null,
-    f.tracks.length || f.folders.length ? { icon: "user", label: "Run artist rules", group: "Fix tags", run: () => runArtistRules(
-      f.search || f.yours ? target : { folder: state.path, recursive: true }, label), title: "Standardize Album Artist names using your rules from Settings → Library (you see every change first)" } : null,
-    f.tracks.length || f.folders.length ? { icon: "code", label: "Run tagger scripts", group: "Fix tags", run: () => runTaggerScripts(
-      f.search || f.yours ? target : { folder: state.path, recursive: true }, label), title: "Picard's tagger scripts from Settings → Library, on these songs (you see every change first)" } : null,
-    f.tracks.length ? { icon: "wand", label: "Actions", group: "Fix tags", run: () => openActions(target, label),
+    f.tracks.length || f.folders.length ? { icon: "user", label: "Run artist rules", group: "Fix tags", run: on(runArtistRules, { folder: state.path, recursive: true }),
+      title: "Standardize Album Artist names using your rules from Settings → Library (you see every change first)" } : null,
+    f.tracks.length || f.folders.length ? { icon: "code", label: "Run tagger scripts", group: "Fix tags", run: on(runTaggerScripts, { folder: state.path, recursive: true }),
+      title: "Picard's tagger scripts from Settings → Library, on these songs (you see every change first)" } : null,
+    f.tracks.length ? { icon: "wand", label: "Actions", group: "Fix tags", run: on(openActions),
       title: "Clean up titles, Title Case and trim spaces (you see every change first)" } : null,
-    f.tracks.length && !f.mb ? { icon: "trash", label: "Wipe all tags", group: "Danger", danger: true, run: () => wipeTags(target),
+    f.tracks.length && !f.mb ? { icon: "trash", label: "Wipe all tags", group: "Danger", danger: true, run: on(wipeTags),
       title: "Remove every tag from these songs (asks twice; Activity can undo it)" } : null,
     state.path && !(f.search || f.yours) && !f.mb ? { icon: "rename", label: "Rename folder", group: "Folder", run: renameFolder, title: "Rename this folder" } : null,
     !state.path && !f.mb ? { icon: "history", label: "Activity", group: "Folder", run: () => navigate(activityKey()),
@@ -119,7 +126,7 @@ function folderTools(f) {
       ? { icon: "download", label: "Download as .zip", group: "Folder", run: () => downloadZip(state.path), title: "Download this folder as a .zip file" } : null,
   ].filter(Boolean).sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group));
 }
-const songsOf = (f) => f.tracks.filter((t) => !t.error).map((t) => t.path).slice(0, 1000);
+const songsOf = (f) => (state.selected.size ? [...state.selected] : f.tracks.filter((t) => !t.error).map((t) => t.path));
 
 /** On an album's page: take Apple's animated cover away when it's the wrong album, or bring it back.
  *  Worked out as the menu opens: the cover asks for it after the page is drawn. */
@@ -178,7 +185,7 @@ export async function downloadZip(path) {
 /** Wipe all tags: asked twice, centre stage, because it leaves the tracks with nothing. */
 async function wipeTags(target) {
   let info;
-  try { info = await api("POST", "/api/tags/wipe", { ...target, dry_run: true }); } catch (err) { toast(err.message, "error"); return; }
+  try { info = await apiInParts("POST", "/api/tags/wipe", { ...target, dry_run: true }); } catch (err) { toast(err.message, "error"); return; }
   if (!info.changing) { toast(info.tracks ? "These songs have no tags to wipe." : "There are no songs here.", "success"); return; }
   const n = plural(info.changing, "song");
   if (!await ask({ title: "Wipe all tags?", cls: "confirm-center", danger: true, confirmLabel: "Continue",
@@ -189,13 +196,14 @@ async function wipeTags(target) {
       h("span", { class: "wipe-ico", "aria-hidden": "true" }, icon("trash")),
       h("p", {}, `${n} will have no title, artist or album. Music apps will show them as unknown until you tag them again.`),
       h("p", { class: "hint" }, "You can undo this from Activity.")) })) return;
+  const note = jobNote("Writing… {done} of {total}");
   try {
-    const r = await api("POST", "/api/tags/wipe", { ...target, dry_run: false });
+    const r = await apiInParts("POST", "/api/tags/wipe", { ...target, dry_run: false }, { progress: note.progress });
     toast(r.failed ? `Wiped ${plural(r.changed, "song")}, ${r.failed} couldn't be changed` : `Wiped the tags from ${plural(r.changed, "song")}`, r.failed ? "error" : "success");
     folderCache.clear(); folderCovers.clear();
     refreshActivity();
     loadFolder(state.path, { keepScroll: true });
-  } catch (err) { toast(err.message, "error"); }
+  } catch (err) { toast(err.message, "error"); } finally { note.end(); }
 }
 
 export function openToolsMenu(anchor, tools) {
@@ -287,17 +295,18 @@ async function previewAction() {
   const token = ++act.token;
   setKids(box, h("p", { class: "hint mbx-wait" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Looking…"));
   try {
-    const d = await api("POST", `/api/actions/${encodeURIComponent(id)}/run`, { ...act.target, options: act.options, dry_run: true });
-    if (token !== act.token) return;
+    const d = await apiInParts("POST", `/api/actions/${encodeURIComponent(id)}/run`, { ...act.target, options: act.options, dry_run: true },
+      { progress: lookingIn(box), stopped: () => token !== act.token || !$("#actions-dialog").open });
+    if (!d || token !== act.token) return;
     go.disabled = !d.changing;
     go.textContent = d.changing ? `Write to ${plural(d.changing, "song")}` : "Write";
     setKids(box,
       h("p", { class: "rep-count" }, changeLine(d)),
-      d.preview.length ? h("ul", { class: "rep-list" }, d.preview.map((p) => h("li", {},
+      d.preview.length ? h("ul", { class: "rep-list" }, d.preview.slice(0, 200).map((p) => h("li", {},
         h("span", { class: "rep-file", dir: "auto" }, p.path.split("/").pop()),
         p.changes.map((ch) => h("span", { class: "rep-change" }, h("b", {}, fieldLabel(ch.key)), " ",
           h("del", { dir: "auto" }, ch.old), " → ", h("ins", { dir: "auto" }, ch.new || "(empty)")))))) : null,
-      d.changing > d.preview.length ? h("p", { class: "hint" }, `…and ${d.changing - d.preview.length} more`) : null);
+      d.changing > Math.min(200, d.preview.length) ? h("p", { class: "hint" }, `…and ${d.changing - Math.min(200, d.preview.length)} more`) : null);
   } catch (err) {
     if (token !== act.token) return;
     setKids(box, h("p", { class: "field-error" }, err.message));
@@ -308,7 +317,7 @@ async function applyAction() {
   const go = $("#act-apply");
   go.disabled = true; go.textContent = "Applying…";
   try {
-    const d = await api("POST", `/api/actions/${encodeURIComponent(act.chosen)}/run`, { ...act.target, options: act.options, dry_run: false });
+    const d = await apiInParts("POST", `/api/actions/${encodeURIComponent(act.chosen)}/run`, { ...act.target, options: act.options, dry_run: false }, { progress: writingOn(go) });
     closeDialog($("#actions-dialog"));
     toast(d.failed ? `Changed ${d.changed}, ${d.failed} couldn't be changed` : `Changed ${plural(d.changed, "song")}`, d.failed ? "error" : "success");
     folderCache.clear(); folderCovers.clear();
@@ -367,18 +376,19 @@ async function replacePreview() {
   const token = ++rep.token;
   setKids(box, h("p", { class: "hint mbx-wait" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Looking…"));
   try {
-    const d = await api("POST", "/api/tracks/replace", replaceBody(true));
-    if (token !== rep.token) return;
+    const d = await apiInParts("POST", "/api/tracks/replace", replaceBody(true),
+      { progress: lookingIn(box), stopped: () => token !== rep.token || !$("#replace-dialog").open });
+    if (!d || token !== rep.token) return;
     rep.data = d;
     go.disabled = !d.changing;
     go.textContent = d.changing ? `Replace in ${plural(d.changing, "song")}` : "Replace";
     setKids(box,
       h("p", { class: "rep-count" }, changeLine(d)),
-      d.preview.length ? h("ul", { class: "rep-list" }, d.preview.map((p) => h("li", {},
+      d.preview.length ? h("ul", { class: "rep-list" }, d.preview.slice(0, 200).map((p) => h("li", {},
         h("span", { class: "rep-file", dir: "auto" }, p.path.split("/").pop()),
         p.changes.map((ch) => h("span", { class: "rep-change" }, h("b", {}, fieldLabel(ch.key)), " ",
           h("del", { dir: "auto" }, ch.old), " → ", h("ins", { dir: "auto" }, ch.new || "(empty)")))))) : null,
-      d.changing > d.preview.length ? h("p", { class: "hint" }, `…and ${d.changing - d.preview.length} more`) : null);
+      d.changing > Math.min(200, d.preview.length) ? h("p", { class: "hint" }, `…and ${d.changing - Math.min(200, d.preview.length)} more`) : null);
   } catch (err) {
     if (token !== rep.token) return;
     go.disabled = true;
@@ -390,7 +400,7 @@ async function applyReplace() {
   const go = $("#rep-apply");
   go.disabled = true; go.textContent = "Replacing…";
   try {
-    const d = await api("POST", "/api/tracks/replace", replaceBody(false));
+    const d = await apiInParts("POST", "/api/tracks/replace", replaceBody(false), { progress: writingOn(go) });
     closeDialog($("#replace-dialog"));
     toast(d.failed ? `Changed ${d.changed}, ${d.failed} couldn't be changed` : `Changed ${plural(d.changed, "song")}`, d.failed ? "error" : "success");
     folderCache.clear(); folderCovers.clear();

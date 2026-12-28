@@ -4,6 +4,7 @@
 
 import { $, ask, closeDialog, h, icon, openDialog, sentences, setKids } from "./dom.js";
 import { api } from "./api.js";
+import { apiInParts, jobNote } from "./inparts.js";
 import { t as tr } from "./i18n.js";
 import { changeLine, first, isSpecialPath, plural, state, toast } from "./state.js";
 import { fieldLabel, saveClipboard } from "./editor.js";
@@ -109,9 +110,10 @@ export async function pasteSelected(given) {
     confirmLabel: "Paste",
   });
   if (!ok) return;
+  const note = jobNote("Writing… {done} of {total}");
   try {
     // A song whose format can't store some of the tags (an MP3 or WAV has no "encoder") gets the rest.
-    const res = await api("PATCH", "/api/tracks", { paths, changes: clip.tags, skip_unsupported: true });
+    const res = await apiInParts("PATCH", "/api/tracks", { paths, changes: clip.tags, skip_unsupported: true }, { progress: note.progress });
     const failed = res.filter((r) => !r.ok).length;
     const pasted = res.length - failed;
     const left = [...new Set(res.filter((r) => r.ok).flatMap((r) => r.skipped || []))];
@@ -119,7 +121,7 @@ export async function pasteSelected(given) {
     toast(failed ? `Pasted onto ${pasted}, ${failed} couldn't be changed${leftNote}` : `Pasted onto ${plural(res.length, "song")}${leftNote}`,
       failed ? "error" : "success");
     refreshAfterWrite();
-  } catch (err) { toast(err.message, "error"); }
+  } catch (err) { toast(err.message, "error"); } finally { note.end(); }
 }
 
 // ---- Compare ------------------------------------------------------------------------------------------

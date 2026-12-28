@@ -44,8 +44,8 @@ def register(app, shared) -> None:
     def folders_of(name: str) -> list[str]:
         cat = shared.music_catalog.get()
         hit = around.get("now")
-        if hit is None or hit[0] is not cat:
-            hit = around["now"] = (cat, picture_folders(cat))
+        if hit is None or hit[0] is not cat.key:
+            hit = around["now"] = (cat.key, picture_folders(cat))
         return hit[1].get(sfold(name), [])
 
     art = ArtistArt(settings.music_dir, settings.config_dir / "artist-art", lambda: connections.enabled("deezer"),

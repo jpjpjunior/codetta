@@ -1,12 +1,16 @@
 """Playlists as files (saved for other players, imported from the library) and from Spotify."""
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import logging
 import posixpath
 import threading
 
 from fastapi import HTTPException
 
+from codetta.core import playlistcovers
+from codetta.core.artwork import MAX_ART_BYTES
 from codetta.core.library import LibraryPathError, is_special
 from codetta.core.playlistfiles import (
     MAX_FILE_BYTES,
@@ -16,6 +20,7 @@ from codetta.core.playlistfiles import (
     decode,
     find_files,
     parse,
+    picture_beside,
     resolve_entries,
     written_by_codetta,
 )
@@ -57,6 +62,29 @@ def register(app, shared) -> None:
         except OSError as exc:
             log.warning("Couldn't save playlists as files: %s", exc)
             return 0
+
+    # --- A picture beside a playlist's file is its cover ("Rock.jpeg" next to "Rock.m3u8") ----------
+
+    def picture_file(rel: str | None):
+        """The file, if it's one Codetta reads: inside the library, and no bigger than a cover may be."""
+        with contextlib.suppress(OSError, ValueError, LibraryPathError):
+            target = library.resolve(rel) if rel else None
+            if target is not None and target.is_file() and 0 < target.stat().st_size <= MAX_ART_BYTES:
+                return target
+        return None
+
+    def playlist_file_cover(pl):
+        """(key, file) of the picture beside the file this playlist is saved to. The files are the owner's:
+        a listener's playlist with the same number isn't theirs."""
+        if files.folder is None or listening.hub.get() is not listening.hub.owner:
+            return "", None
+        target = picture_file(files.picture(library.root, pl))
+        if target is None:
+            return "", None
+        st = target.stat()
+        return "pf" + hashlib.sha256(repr((target.name, st.st_mtime_ns, st.st_size)).encode()).hexdigest()[:20], target
+
+    shared.share(playlist_file_cover=playlist_file_cover)
 
     syncer = {"version": None, "stop": threading.Event(), "thread": None}
 
@@ -183,6 +211,10 @@ def register(app, shared) -> None:
             else:
                 pid = listening.create_playlist(p["name"], p["found"])
             files.imported[rel] = pid
+            beside = picture_file(picture_beside(rel, library.root))
+            if beside is not None and pid not in listening.playlist_cover_keys():  # one chosen in Codetta stays
+                with contextlib.suppress(OSError, playlistcovers.CoverError):
+                    listening.set_playlist_cover(pid, playlistcovers.own(beside.read_bytes()))
             made.append({"path": rel, "id": pid, "name": p["name"], "songs": len(p["found"]), "missing": len(p["missing"])})
         try:
             files.save()

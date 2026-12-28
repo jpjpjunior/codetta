@@ -89,6 +89,31 @@ def test_run_on_the_files_shows_first_then_writes_and_undo_puts_back(lib):
     assert tags.get("comment") == ["rip"] and "source" not in tags
 
 
+def test_a_library_too_big_for_one_request_goes_in_parts_with_albums_whole(lib, monkeypatch):
+    """The whole library at once, however big: a part at a time, disc folders with their album."""
+    from codetta.web.routes import organize
+    monkeypatch.setattr(organize, "MAX_PATHS_PER_REQUEST", 3)
+    monkeypatch.setattr(organize, "MAX_ORGANIZE", 5)
+    c, album, engine = lib
+    for name in ("Big/CD1/1", "Big/CD1/2", "Big/CD2/1", "Big/CD2/2", "Last/1"):
+        f = album.parent / f"{name}.flac"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(album / "01.flac", f)
+    c.put("/api/tagger-scripts", json={"scripts": [{"name": "Tidy", "script": "$delete(comment)"}]})
+    ask = {"folder": "", "recursive": True}
+    assert c.post("/api/tagger-scripts/run", json=ask).status_code == 422  # as before for who doesn't ask for parts
+    parts, start = [], 0
+    while start is not None:
+        r = c.post("/api/tagger-scripts/run", json={**ask, "start": start, "dry_run": False}).json()
+        assert r["total"] == 7 and not r["errors"]
+        parts.append(r["changed"])
+        start = r["next"]
+    assert sum(parts) == 7 and len(parts) > 1
+    assert max(parts) >= 4  # past the three asked for: the four songs of Big stayed together
+    assert all("comment" not in engine.load_metadata(f).tags for f in album.parent.rglob("*.flac"))
+    assert c.post("/api/tagger-scripts/run", json={**ask, "start": 99}).json()["files"] == 0
+
+
 # Eric-sson's script (issue #48): only the first album artist, without "feat." and the like.
 ERIC = r"""$set(albumartist,$getmulti(%albumartists%,0))
 $set(albumartist,$rreplace(%albumartist%, feat\..*,))

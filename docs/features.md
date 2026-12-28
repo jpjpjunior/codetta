@@ -493,13 +493,20 @@ music folder show your playlists too. Codetta rewrites a file a few seconds afte
 its playlist changes, and removes it when the playlist goes. It only ever changes
 or removes files it wrote itself; switching it off removes them.
 
+**Playlist covers.** A playlist shows its first song's cover until you give it one:
+tap the cover on its page to choose a photo or another song's cover. A picture
+beside a playlist's saved file with the same name works too, as in Navidrome
+(`Playlists/Rock.jpeg` next to `Playlists/Rock.m3u8`; JPEG, PNG, WebP or GIF, up
+to 20 MB). One you chose in Codetta wins. If you rename the playlist, rename the
+picture as well. Music apps show the same cover.
+
 **Bring playlists with you.** **Import** (next to New playlist) has two ways in:
 
 - **Playlist files in your library:** `.m3u` and `.m3u8` files from other players
   become playlists. Paths written on another computer or container
   (`/mnt/nas/music/...`, `C:\Music\...`, `file://` links) are matched by their
   ending. Importing the same file again updates its playlist instead of making a
-  second one.
+  second one. A picture with the file's name beside it becomes the playlist's cover.
 - **From Spotify:** ask Spotify for your data (Account → Privacy settings →
   Download your data), then choose `Playlist1.json` and `YourLibrary.json` from
   the download. Codetta matches each song with your library by artist and title
@@ -906,9 +913,13 @@ organize is one entry in Activity, so **Undo** puts everything back.
 
 ## Batch tools
 
-Every tool here works on a whole folder, your selection, or a page of search
-results, shows every change before anything is written, and is one entry in
-Activity that **Undo** reverses. On phones they're in the **…** menu.
+Every tool here works on a whole folder, a page of songs or search results, or
+just the songs you ticked. It shows every change before anything is written, and
+is one entry in Activity that **Undo** reverses (more than 1,000 songs go in
+groups, one entry each). On phones they're in the **…** menu.
+
+To change or remove one tag everywhere: open **Songs** in Home, tick the box at
+the top of the list, press **Edit**, change the field (or its **×**) and save.
 
 - **Find & replace** in tags: "(Official Audio)" → nothing, "ft." → "feat.",
   in every text tag or just one. Turn on **Pattern** for regular expressions

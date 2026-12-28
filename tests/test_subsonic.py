@@ -211,6 +211,48 @@ def test_form_posts_work(client):
     assert r.status_code == 200 and r.json()["subsonic-response"]["status"] == "ok"
 
 
+def test_a_play_in_codetta_counts_for_its_album_like_one_in_a_music_app(client):
+    """An album without a MusicBrainz ID never showed among the most or recently played albums in music apps
+    when it was played in Codetta itself."""
+    pw = turn_on(client)
+    _artist, album, songs = first_song_ids(client, pw)
+    song = j(client, "getSong", pw, id=songs[0])["song"]
+    assert not song.get("musicBrainzId")
+    assert client.post("/api/played", json={"path": song["path"]}).status_code == 200
+    for kind in ("frequent", "recent"):
+        listed = j(client, "getAlbumList2", pw, type=kind)["albumList2"].get("album", [])
+        assert [a["id"] for a in listed] == [album], kind
+
+
+def test_a_replaced_catalogue_leaves_memory_at_once(client):
+    """Each tag edit makes a new catalogue. The old ones stayed until Python's rare deep clean-up, tens of
+    megabytes each, and whatever had been worked out from one kept it even longer."""
+    import gc
+    import time
+    import weakref
+    pw = turn_on(client)
+    cache, index = client.app.state.music_catalog, client.app.state.index
+    cache.every = 0
+    path = next(iter(index.random_paths(1)))
+    gc.collect()
+    gc.disable()
+    try:
+        for n in range(2):
+            for url in ("/api/yours", "/api/yours?view=songs", "/api/stats", "/api/search/suggest?q=a", "/api/mixes/options"):
+                assert client.get(url).status_code == 200
+            j(client, "getGenres", pw)
+            j(client, "search3", pw, query="a")
+            old = weakref.ref(cache.get())
+            assert client.patch("/api/tracks", json={"paths": [path], "changes": {"comment": f"edit {n}"}}).status_code == 200
+            end = time.time() + 10
+            while old() is not None and time.time() < end:
+                cache.get()
+                time.sleep(0.05)
+            assert old() is None, gc.get_referrers(old())
+    finally:
+        gc.enable()
+
+
 def test_going_up_from_a_top_level_folder(client):
     pw = turn_on(client)
     top = j(client, "getIndexes", pw)["indexes"]["index"][0]["artist"][0]
@@ -977,3 +1019,20 @@ def test_get_user_scrobbling_enabled_reflects_lastfm(album_dir, tmp_path):  # no
         c.put("/api/connections", json={"enabled": {"lastfm": False}})
         assert j(c, "getUser", pw)["user"]["scrobblingEnabled"] is False
 
+
+
+def test_a_missing_music_folder_isnt_an_empty_library(tmp_path):
+    """The drive is unplugged: getIndexes says so, instead of "ok" with no artists (which an app that keeps
+    its own list would take as everything being gone)."""
+    music = tmp_path / "music"
+    (music / "Ana Lund").mkdir(parents=True)
+    with TestClient(create_app(Settings(music_dir=music, config_dir=tmp_path / "config", auth=False))) as c:
+        pw = turn_on(c)
+        for asked in ({}, {"musicFolderId": 1}):
+            assert call(c, "getIndexes", pw, **asked)[1]["status"] == "ok"
+        music.rename(tmp_path / "unplugged")
+        for asked in ({}, {"musicFolderId": 1}):
+            _, body = call(c, "getIndexes", pw, **asked)
+            assert body["status"] == "failed" and "index" not in body.get("indexes", {})
+        (tmp_path / "unplugged").rename(music)
+        assert call(c, "getIndexes", pw)[1]["status"] == "ok"

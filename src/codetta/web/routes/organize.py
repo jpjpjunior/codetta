@@ -41,7 +41,9 @@ from codetta.core.organize import (
     PRESETS as ORGANIZE_PRESETS,
 )
 from codetta.web.common import (
+    MAX_IN_PARTS,
     MAX_ORGANIZE,
+    MAX_PATHS_PER_REQUEST,
     ArtistRulesImportIn,
     ArtistRulesIn,
     ArtistRulesRunIn,
@@ -52,6 +54,7 @@ from codetta.web.common import (
     _name,
     _unique,
 )
+from codetta.web.routes.replaygain import album_of
 
 
 def register(app, shared) -> None:
@@ -272,11 +275,18 @@ def register(app, shared) -> None:
         scripts = enabled_scripts(scripts_file)
         if not scripts:
             raise HTTPException(422, "Turn on a tagger script first (Settings → Library → Tagger scripts).")
+        part = {}
         if body.folder is not None:
             try:
-                rels = audio_files(library, body.folder, body.recursive, MAX_ORGANIZE)
+                rels = audio_files(library, body.folder, body.recursive, MAX_ORGANIZE if body.start is None else MAX_IN_PARTS)
             except TooManyFilesError as exc:
                 raise HTTPException(422, str(exc)) from exc
+            if body.start is not None:
+                end = min(body.start + MAX_PATHS_PER_REQUEST, len(rels))
+                while 0 < end < len(rels) and album_of(rels[end]) == album_of(rels[end - 1]):
+                    end += 1  # an album is never split: scripts can work across its songs
+                part = {"total": len(rels), "next": end if end < len(rels) else None}
+                rels = rels[body.start:end]
         else:
             rels = _unique(body.paths)
         ro = {f["name"] for f in library.own_folders() if not f["writable"]}
@@ -293,7 +303,7 @@ def register(app, shared) -> None:
             if changes:
                 planned.append((before.rel, changes, before.tags))
         if body.dry_run:
-            return {"changes": [{"path": rel, "changes": c} for rel, c, _ in planned], "errors": errors, "files": len(rels)}
+            return {"changes": [{"path": rel, "changes": c} for rel, c, _ in planned], "errors": errors, "files": len(rels), **part}
         undo, done = {}, []
         with engine.batch() as wb:
             for rel, changes, old in planned:
@@ -312,7 +322,7 @@ def register(app, shared) -> None:
                          files=done, errors=errors, undo={"type": "tags", "files": undo} if undo else None,
                          changes=[{"key": "tagger scripts", "old": "", "new": ", ".join(it["name"] for it in load_tagger_scripts(scripts_file) if it["on"])}])
         lib_index.mark_dirty(done)
-        return {"changed": len(done), "errors": errors, "files": len(rels)}
+        return {"changed": len(done), "errors": errors, "files": len(rels), **part}
 
     def _rule_and_script_changes(src: Source, rules, scripts, album: dict, session: dict) -> dict[str, list[str]]:
         """Combined tag changes from enabled ``tag`` artist rules and tagger scripts on ``src``."""

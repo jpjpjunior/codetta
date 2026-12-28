@@ -11,6 +11,7 @@ remembered by the IDs the music-app API gives them, which come from their tags.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import sqlite3
 import threading
@@ -32,6 +33,8 @@ CREATE TABLE IF NOT EXISTS playlist_entries (
     playlist INTEGER NOT NULL, pos INTEGER NOT NULL, path TEXT NOT NULL,
     PRIMARY KEY (playlist, pos)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS playlist_entries_path ON playlist_entries(path);
+-- A picture of the person's own for a playlist (core/playlistcovers.py). None: its first song's cover.
+CREATE TABLE IF NOT EXISTS playlist_covers (playlist INTEGER PRIMARY KEY, key TEXT NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS queue (
     id INTEGER PRIMARY KEY CHECK (id = 1), entries TEXT NOT NULL, current INTEGER, position INTEGER NOT NULL DEFAULT 0,
     changed REAL NOT NULL, client TEXT NOT NULL DEFAULT '');
@@ -214,6 +217,11 @@ class Listening:
         with self._lock:
             return self.db.execute("SELECT COUNT(*) FROM plays WHERE at >= ? AND at <= ?",
                                    (since, until if until is not None else time.time() + 86400)).fetchone()[0]
+
+    def count_history(self, since: float, until: float) -> int:
+        """How many plays there are from ``since`` up to ``until``, without reading them."""
+        with self._lock:
+            return self.db.execute("SELECT COUNT(*) FROM plays WHERE at >= ? AND at <= ?", (since, until)).fetchone()[0]
 
     def add_history(self, plays: Iterable[tuple[str, float]], client: str, same: float = 900) -> int:
         """Past plays from elsewhere (an import), into the history only: the all-time counts stay as
@@ -481,8 +489,34 @@ class Listening:
         with self._transaction():
             gone = self.db.execute("DELETE FROM playlists WHERE id = ?", (pid,)).rowcount
             self.db.execute("DELETE FROM playlist_entries WHERE playlist = ?", (pid,))
+            self.db.execute("DELETE FROM playlist_covers WHERE playlist = ?", (pid,))  # a new playlist can get this number again
             self.version += 1
             return bool(gone)
+
+    def set_playlist_cover(self, pid: int, data: bytes | None) -> bool:
+        """A picture of their own for a playlist, or None to go without."""
+        with self._transaction():
+            if self.playlist(pid) is None:
+                return False
+            if data is None:
+                self.db.execute("DELETE FROM playlist_covers WHERE playlist = ?", (pid,))
+            else:
+                self.db.execute("INSERT INTO playlist_covers (playlist, key, data) VALUES (?, ?, ?) "
+                                "ON CONFLICT(playlist) DO UPDATE SET key = excluded.key, data = excluded.data",
+                                (pid, "pw" + hashlib.sha256(data).hexdigest()[:20], data))
+            self.db.execute("UPDATE playlists SET changed = ? WHERE id = ?", (time.time(), pid))
+            self.version += 1
+            return True
+
+    def playlist_cover_keys(self) -> dict[int, str]:
+        """The playlists with a picture of their own, and each one's name (another when it changes)."""
+        with self._lock:
+            return dict(self.db.execute("SELECT playlist, key FROM playlist_covers"))
+
+    def playlist_cover(self, pid: int) -> bytes | None:
+        with self._lock:
+            row = self.db.execute("SELECT data FROM playlist_covers WHERE playlist = ?", (pid,)).fetchone()
+            return row[0] if row else None
 
     def _set_entries(self, pid: int, paths: list[str]) -> None:
         self.db.execute("DELETE FROM playlist_entries WHERE playlist = ?", (pid,))
