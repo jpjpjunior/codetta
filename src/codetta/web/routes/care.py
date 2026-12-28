@@ -31,10 +31,11 @@ def register(app, shared) -> None:
     mb_apply = shared.mb_apply
     mb_preview = shared.mb_preview
     mb_read = shared.mb_read
-    mb_search = shared.mb_search
+    mb_search_plan = shared.mb_search_plan
     organize_apply = shared.organize_apply
     organize_preview = shared.organize_preview
     pattern_file = shared.pattern_file
+    pick_best_match = shared.pick_best_match
     require_library = shared.require_library
     settings = shared.settings
 
@@ -59,16 +60,15 @@ def register(app, shared) -> None:
     def care_match(paths: list[str]) -> tuple[str, str, str, bool]:
         """Match one album (or one loose song) and tag it if Codetta is sure.
         Returns (status, note for people, title, tagged)."""
-        found = mb_search(MBSearchIn(paths=paths))
+        pre_read = mb_read(paths)
+        found = mb_search_plan(MBSearchIn(paths=paths), pre_read=pre_read)
         cands = found["candidates"]
         if not cands:
             return care_mod.REVIEW, "Couldn't find it online", "", False
-        best = cands[0]
-        title = f"{best['title']} · {best['artist']}"
         recs = found.get("recordings") or {}
-        proposal = mb_preview(MBProposalIn(paths=paths, release=best["id"], recordings=recs))
-        files = [f for f in proposal["files"] if not f["error"]]
-        if not confident_match(best, files):
+        best, _proposal, _files, exact = pick_best_match(paths, cands, recs, confident_match, pre_read=pre_read)
+        title = f"{best['title']} · {best['artist']}"
+        if not exact:
             return care_mod.REVIEW, f"Not sure it's the right album ({best['score']}% match)", title, False
         res = mb_apply(MBProposalIn(paths=paths, release=best["id"], recordings=recs))
         if res["failed"]:

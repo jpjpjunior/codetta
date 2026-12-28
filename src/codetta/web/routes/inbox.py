@@ -65,9 +65,11 @@ def register(app, shared) -> None:
     mb_preview = shared.mb_preview
     mb_read = shared.mb_read
     mb_search = shared.mb_search
+    mb_search_plan = shared.mb_search_plan
     most_common = shared.most_common
     notices = shared.notices
     organize_apply = shared.organize_apply
+    pick_best_match = shared.pick_best_match
     require_library = shared.require_library
     settings = shared.settings
     soulseek = shared.soulseek
@@ -86,10 +88,11 @@ def register(app, shared) -> None:
     inbox_worker: dict = {"thread": None}
     inbox_wake = threading.Event()
 
-    def inbox_tags(paths: list[str]) -> tuple[str, str]:
-        infos, _, _ = mb_read(paths[:50])
+    def inbox_tags_from(infos) -> tuple[str, str, bool]:
+        has_id = any(f.barcode or f.catalognumber for f in infos)
         return (most_common(f.album for f in infos),
-                most_common(f.albumartist or f.artist for f in infos))
+                most_common(f.albumartist or f.artist for f in infos),
+                has_id)
 
     matching = MatchingStore(settings.config_dir / "matching.json")
 
@@ -130,13 +133,14 @@ def register(app, shared) -> None:
                 inbox.update(key, **changes)
                 return True
 
-        title, artist = inbox_tags(g.paths)
+        pre_read = mb_read(g.paths)
+        title, artist, has_id = inbox_tags_from(pre_read[0])
         if not connections.enabled("musicbrainz") and not catalogs.available():
             settle(status=LOCAL, title=title, artist=artist,
                    note="Online lookups are off, so this files by its own tags.")
             return
         try:
-            found = mb_search(MBSearchIn(paths=g.paths)) if (title or artist) else {"candidates": []}
+            found = mb_search_plan(MBSearchIn(paths=g.paths), pre_read=pre_read) if (title or artist or has_id) else {"candidates": []}
             cands, recordings = found["candidates"], found.get("recordings") or {}
             sound = (connections.enabled("acoustid") and connections.enabled("musicbrainz")
                      and fingerprinter.available and len(g.paths) <= MAX_IDENTIFY)
@@ -153,10 +157,7 @@ def register(app, shared) -> None:
                 settle(status=NO_MATCH, title=title, artist=artist,
                        note="Couldn't find this online. Tap Search to look for it yourself, or keep its own tags.")
                 return
-            best = cands[0]
-            proposal = mb_preview(MBProposalIn(paths=g.paths, release=best["id"], recordings=recordings))
-            files = [f for f in proposal["files"] if not f["error"]]
-            exact = confident_match(best, files)
+            best, _proposal, files, exact = pick_best_match(g.paths, cands, recordings, confident_match, pre_read=pre_read)
             settled = settle(status=READY if exact else REVIEW, title=best["title"], artist=best["artist"],
                              release=best, score=best["score"], recordings=recordings,
                              note="" if exact else why_unsure(best, files, title))

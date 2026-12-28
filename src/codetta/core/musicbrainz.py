@@ -109,6 +109,40 @@ def parse_release_id(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+_ISRC_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}$")
+
+
+def normalize_barcode(raw: str | None) -> str:
+    """Digits of a valid GTIN/UPC/EAN barcode (8-14 digits), or ""."""
+    digits = re.sub(r"\D", "", raw or "")
+    return digits if 8 <= len(digits) <= 14 else ""
+
+
+def barcodes_match(a: str | None, b: str | None) -> bool:
+    """True when two barcodes match, tolerating UPC-12 / EAN-13 leading-zero differences."""
+    na, nb = normalize_barcode(a), normalize_barcode(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    return abs(len(na) - len(nb)) <= 1 and na.lstrip("0") == nb.lstrip("0")
+
+
+def normalize_catno(raw: str | None) -> str:
+    """Canonical catalog number (case/space/hyphen-insensitive), or "" if blank/placeholder."""
+    s = (raw or "").strip()
+    if not s or s.lower() == "[none]":
+        return ""
+    clean = re.sub(r"[\s\-._/]+", "", s).casefold()
+    return clean if len(clean) >= 3 else ""
+
+
+def normalize_isrc(raw: str | None) -> str:
+    """Canonical 12-character ISRC (uppercase, no hyphens/spaces), or ""."""
+    s = re.sub(r"[\s-]+", "", (raw or "").strip()).upper()
+    return s if _ISRC_RE.match(s) else ""
+
+
 # --- Text helpers ---------------------------------------------------------------------
 
 
@@ -375,6 +409,33 @@ class MusicBrainz:
         releases = data.get("releases") if isinstance(data, dict) else None
         return [r for r in releases or [] if isinstance(r, dict) and MBID_RE.match(str(r.get("id", "")))]
 
+    def search_by_barcode(self, barcode: str, limit: int = 10) -> list[dict]:
+        """Exact pressing lookup by UPC/EAN barcode (checking UPC-12 / EAN-13 leading-zero variants)."""
+        code = normalize_barcode(barcode)
+        if not code:
+            return []
+        variants = [code]
+        if len(code) == 12:
+            variants.append("0" + code)
+        elif len(code) == 13 and code.startswith("0"):
+            variants.append(code[1:])
+        query = " OR ".join(f"barcode:{v}" for v in variants)
+        data = self._get("release", {"query": query, "limit": str(limit)})
+        releases = data.get("releases") if isinstance(data, dict) else None
+        return [r for r in releases or [] if isinstance(r, dict) and MBID_RE.match(str(r.get("id", "")))]
+
+    def search_by_catno(self, catno: str, artist: str = "", limit: int = 10) -> list[dict]:
+        """Exact pressing lookup by label catalog number (optionally scoped by artist)."""
+        catno = (catno or "").strip()
+        if not normalize_catno(catno):
+            return []
+        parts = [f'catno:"{_lucene(catno)}"']
+        if artist.strip():
+            parts.append(f"artist:({_lucene(artist.strip())})")
+        data = self._get("release", {"query": " AND ".join(parts), "limit": str(limit)})
+        releases = data.get("releases") if isinstance(data, dict) else None
+        return [r for r in releases or [] if isinstance(r, dict) and MBID_RE.match(str(r.get("id", "")))]
+
     def search_recordings(self, title: str, artist: str = "", limit: int = 25) -> list[dict]:
         """Songs (recordings) by title and artist, each with the releases it's on."""
         title, artist = title.strip(), artist.strip()
@@ -616,6 +677,7 @@ def summarize(rel: dict) -> dict:
     if not isinstance(track_count, int):
         track_count = sum(m.get("track-count") or len(m.get("tracks") or []) for m in media)
     labels = []
+    catnos = []
     for li in rel.get("label-info") or []:
         if not isinstance(li, dict):
             continue
@@ -623,11 +685,15 @@ def summarize(rel: dict) -> dict:
         cat = li.get("catalog-number") or ""
         if cat == "[none]":
             cat = ""
+        if cat:
+            catnos.append(cat)
         labels.append(" ".join(p for p in (name, cat and f"({cat})") if p))
     types = [rg.get("primary-type")] + list(rg.get("secondary-types") or [])
     caa = rel.get("cover-art-archive") or {}
+    rg_id = rg.get("id") if isinstance(rg.get("id"), str) and MBID_RE.match(rg.get("id")) else ""
     return {
         "id": rel.get("id"),
+        "release_group": rg_id,
         "title": rel.get("title") or "",
         "artist": credit_string(rel.get("artist-credit")),
         "disambiguation": rel.get("disambiguation") or "",
@@ -636,6 +702,7 @@ def summarize(rel: dict) -> dict:
         "status": rel.get("status") or "",
         "type": " · ".join(t for t in types if t),
         "labels": _unique(labels),
+        "catalognumbers": _unique(catnos),
         "barcode": rel.get("barcode") or "",
         "formats": " + ".join(f"{n}×{f}" if n > 1 else f for f, n in formats.items()),
         "track_count": track_count,
@@ -662,6 +729,10 @@ class FileInfo:
     discnumber: int | None = None
     duration: float | None = None
     albumid: str = ""
+    barcode: str = ""
+    catalognumber: str = ""
+    year: str = ""
+    isrcs: tuple[str, ...] = ()
 
 
 def number(value: str | None) -> int | None:
@@ -729,7 +800,52 @@ def song_releases(recordings: list[dict], title: str, artist: str, duration: flo
     return out
 
 
-def score_candidate(summary: dict, files: list[FileInfo], album: str, artist: str) -> int:
+def _consensus(values) -> str:
+    counts: dict[str, int] = {}
+    for v in values:
+        if v:
+            counts[v] = counts.get(v, 0) + 1
+    return max(counts, key=counts.get) if counts else ""
+
+
+@dataclass(frozen=True)
+class FileSignals:
+    """Release-level signals extracted once from an album's files (avoids rescanning per candidate)."""
+
+    barcode: str = ""
+    catno: str = ""
+    year: str = ""
+    disc_count: int = 0
+
+
+def file_signals(files: list[FileInfo]) -> FileSignals:
+    """Extract consensus barcode, catalog number, year, and multi-disc count from ``files`` once."""
+    discs = {f.discnumber for f in files if f.discnumber}
+    return FileSignals(
+        barcode=_consensus(normalize_barcode(f.barcode) for f in files),
+        catno=_consensus(normalize_catno(f.catalognumber) for f in files),
+        year=_consensus(f.year[:4] for f in files if len(f.year) >= 4 and f.year[:4].isdigit()),
+        disc_count=len(discs),
+    )
+
+
+def candidate_signals(summary: dict, files: list[FileInfo], signals: FileSignals | None = None) -> dict[str, bool]:
+    """Exact-pressing signals shared between ``files`` and ``summary`` (barcode, catno, disc count, year)."""
+    fs = signals if signals is not None else file_signals(files)
+    rel_catnos = {normalize_catno(c) for c in summary.get("catalognumbers") or ()}
+    rel_catnos.discard("")
+    rel_discs = summary.get("disc_count")
+    return {
+        "barcode": bool(fs.barcode) and barcodes_match(fs.barcode, summary.get("barcode") or ""),
+        "catno": bool(fs.catno) and fs.catno in rel_catnos,
+        "discs_match": fs.disc_count > 1 and bool(rel_discs) and rel_discs == fs.disc_count,
+        "discs_mismatch": fs.disc_count > 1 and bool(rel_discs) and rel_discs != fs.disc_count,
+        "year": bool(fs.year) and (summary.get("date") or "")[:4] == fs.year,
+    }
+
+
+def score_candidate(summary: dict, files: list[FileInfo], album: str, artist: str,
+                    signals: FileSignals | None = None) -> int:
     """0..100: how well a release fits these files and the search."""
     n = len(files)
     tracks = summary.get("track_count") or 0
@@ -742,6 +858,17 @@ def score_candidate(summary: dict, files: list[FileInfo], album: str, artist: st
     mb = (summary.get("mb_score") or 50) / 100
     score = 0.35 * title + 0.25 * who + 0.30 * count + 0.10 * mb
     if summary.get("status") == "Official":
+        score += 0.02
+    sig = candidate_signals(summary, files, signals)
+    if sig["barcode"]:
+        score += 0.12
+    if sig["catno"]:
+        score += 0.10
+    if sig["discs_match"]:
+        score += 0.03
+    elif sig["discs_mismatch"]:
+        score -= 0.06
+    if sig["year"]:
         score += 0.02
     return max(0, min(100, round(score * 100)))
 
@@ -813,6 +940,34 @@ def _fit_notes(f: FileInfo, t: TrackRef) -> tuple[float, list[str]]:
     return fit, notes
 
 
+def pairing_fit(files: list[FileInfo], pairings: dict[str, Pairing]) -> tuple[float, float]:
+    """Overall tracklist fit (0..1) and worst track duration diff (seconds) across ``files``.
+
+    Used to tell two pressings of the same album apart when their titles and track counts match
+    (e.g. a 1985 CD vs a 2011 remaster with different track lengths).
+    """
+    if not files:
+        return 0.0, 0.0
+    total = 0.0
+    max_diff = 0.0
+    for f in files:
+        p = pairings.get(f.path)
+        t = p.track if p else None
+        if t is None:
+            continue
+        parts: list[tuple[float, float]] = []
+        if f.duration and t.length:
+            diff = abs(f.duration - t.length)
+            max_diff = max(max_diff, diff)
+            dur_fit = 1.0 if diff <= 2.0 else max(0.0, 1.0 - (diff - 2.0) / 18.0)
+            parts.append((0.65, dur_fit))
+        if f.title:
+            tsim = max(similarity(f.title, t.title), similarity(clean_title(f.title), clean_title(t.title)))
+            parts.append((0.35, tsim))
+        total += sum(w * v for w, v in parts) / sum(w for w, _ in parts) if parts else 0.5
+    return total / len(files), max_diff
+
+
 def pair_files(files: list[FileInfo], tracks: list[TrackRef],
                chosen: dict[str, str | None] | None = None,
                recordings: dict[str, list[str]] | None = None) -> dict[str, Pairing]:
@@ -845,6 +1000,30 @@ def pair_files(files: list[FileInfo], tracks: list[TrackRef],
             notes = [n for n in _fit_notes(f, t)[1] if n.startswith("Length")]
             result[f.path] = Pairing(t, "high" if not notes else "check", notes)
             taken.add(t.id)
+
+    # 2b. exact ISRC match (built lazily only when at least one unpaired file carries ISRCs).
+    if any(f.isrcs and f.path not in result for f in files):
+        track_isrcs = {
+            t.id: {code for raw in (t.track.get("recording") or {}).get("isrcs") or () if (code := normalize_isrc(raw))}
+            for t in tracks
+        }
+        for f in files:
+            if f.path in result or not f.isrcs:
+                continue
+            want = {code for raw in f.isrcs if (code := normalize_isrc(raw))}
+            if not want:
+                continue
+            options = [t for t in tracks if t.id not in taken and (track_isrcs[t.id] & want)]
+            if options:
+                options.sort(key=lambda t: (
+                    abs((t.length or f.duration or 0.0) - (f.duration or t.length or 0.0)),
+                    f.discnumber is not None and t.disc != f.discnumber,
+                    f.tracknumber is not None and t.position != f.tracknumber,
+                ))
+                t = options[0]
+                notes = [n for n in _fit_notes(f, t)[1] if n.startswith("Length")]
+                result[f.path] = Pairing(t, "high" if not notes else "check", notes)
+                taken.add(t.id)
 
     for f in files:  # 3. disc + track number, when the title/length don't contradict it
         if f.path in result or f.tracknumber is None:

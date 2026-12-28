@@ -42,14 +42,20 @@ from codetta.core.musicbrainz import (
     FileInfo,
     Stopped,
     album_tags,
+    candidate_signals,
     check_stopped,
     name_artists,
     clean_artist,
     clean_title,
     cover_images,
     cover_url,
+    file_signals,
+    normalize_barcode,
+    normalize_catno,
+    normalize_isrc,
     number,
     pair_files,
+    pairing_fit,
     parse_release_id,
     release_tracks,
     score_candidate,
@@ -123,10 +129,15 @@ def register(app, shared) -> None:
                 continue
             metas[rel] = meta
             one = lambda key: (meta.tags.get(key) or [""])[0].strip()
+            yr_raw = one("date") or one("originaldate")
+            yr = yr_raw[:4] if len(yr_raw) >= 4 and yr_raw[:4].isdigit() else ""
+            isrcs = tuple(dict.fromkeys(code for raw in (meta.tags.get("isrc") or ()) if (code := normalize_isrc(raw))))
             infos.append(FileInfo(
                 path=rel, title=one("title"), artist=one("artist"), album=one("album"),
                 albumartist=one("albumartist"), tracknumber=number(one("tracknumber")),
                 discnumber=number(one("discnumber")), duration=meta.duration, albumid=one("musicbrainz_albumid").lower(),
+                barcode=normalize_barcode(one("barcode")), catalognumber=one("catalognumber"),
+                year=yr, isrcs=isrcs,
             ))
         return infos, metas, errors
 
@@ -229,10 +240,13 @@ def register(app, shared) -> None:
         """Find releases that could be this album. Sends only the album/artist
         names (or the release ID you pasted) to MusicBrainz, and to Deezer / iTunes when they're on
         and MusicBrainz is off, down, or not confident."""
+        return mb_search_plan(body)
+
+    def mb_search_plan(body: MBSearchIn, *, pre_read=None) -> dict:
         require_matching()
         require_library()
         rels = mb_targets(body)
-        infos, _, _ = mb_read(rels)
+        infos, _, _ = pre_read if pre_read is not None else mb_read(rels)
         album = body.album.strip() or most_common(f.album for f in infos)
         artist = body.artist.strip() or most_common(f.albumartist or f.artist for f in infos)
         current = most_common(f.albumid for f in infos if MBID_RE.match(f.albumid))
@@ -271,14 +285,43 @@ def register(app, shared) -> None:
                         "note": None}
         if song:
             album = song[0]  # nothing found as a song: it may be a single of the same name
+        fs = file_signals(infos)
+        exact_hit = False
         try:
             if body.release.strip():
                 found = [get_release(mb_release_id(body.release))]
             elif connections.enabled("musicbrainz"):
-                found = mb.search(album, artist) if (album or artist) else []
-                if current and not body.album.strip() and not body.artist.strip() and all(r.get("id") != current for r in found):
+                seen_ids: set[str] = set()
+
+                def add_found(items: list[dict], *, exact_score: int | None = None) -> None:
+                    for item in items:
+                        rid = item.get("id")
+                        if rid and rid not in seen_ids:
+                            seen_ids.add(rid)
+                            if exact_score is not None and not isinstance(item.get("score"), int):
+                                item = {**item, "score": exact_score}
+                            found.append(item)
+
+                # 1. Exact pressing lookup by barcode or catalog number when the user didn't type a manual search.
+                if not body.album.strip() and not body.artist.strip():
+                    if fs.barcode:
+                        add_found(mb.search_by_barcode(fs.barcode), exact_score=100)
+                    elif fs.catno:
+                        catno_raw = most_common(f.catalognumber for f in infos if normalize_catno(f.catalognumber))
+                        add_found(mb.search_by_catno(catno_raw, artist), exact_score=100)
+                    if found:
+                        for r in found:
+                            sr = summarize(r)
+                            if sr["track_count"] == len(infos) and score_candidate(sr, infos, album, artist, fs) >= 90:
+                                exact_hit = True
+                                break
+                if not exact_hit and (album or artist):
+                    add_found(mb.search(album, artist))
+                if current and not body.album.strip() and not body.artist.strip() and current not in seen_ids:
                     try:  # already tagged with a release: offer it first
-                        found.insert(0, mb.release(current))
+                        rel_cur = mb.release(current)
+                        seen_ids.add(current)
+                        found.insert(0, rel_cur)
                     except ProviderError:
                         pass
         except ProviderError as exc:
@@ -288,23 +331,73 @@ def register(app, shared) -> None:
         candidates = []
         for r in found:
             c = summarize(r)
-            c["score"] = score_candidate(c, infos, album, artist)
+            c["score"] = score_candidate(c, infos, album, artist, fs)
             c["current"] = c["id"] == current
             candidates.append(c)
+
+        # 2. Full-album release-group edition drill-down: Lucene's top 10 hits often miss the specific
+        # pressing matching your track/disc count or edition preferences (format/country). Skipped when
+        # an exact barcode/catno pressing already hit (saves a full MusicBrainz round-trip).
+        if not body.release.strip() and not exact_hit and connections.enabled("musicbrainz") and len(infos) > 1 and candidates:
+            mb_cands = [c for c in candidates if c["source"] == "musicbrainz" and c.get("release_group")]
+            top = max(mb_cands, key=lambda c: c["score"]) if mb_cands else None
+            if top and (not album or similarity(album, top["title"]) >= 0.7) and (not artist or similarity(artist, top["artist"]) >= 0.7):
+                exact_editions = [
+                    c for c in mb_cands
+                    if c["track_count"] == len(infos) and (fs.disc_count <= 1 or c.get("disc_count") == fs.disc_count)
+                ]
+                want_pref = editions.prefs.format != "any" or bool(editions.prefs.country)
+                pref_min = (3 if editions.prefs.format != "any" else 0) + (1 if editions.prefs.country else 0) + 1
+                pref_ok = any(edition_fit(c, editions.prefs, len(infos)) >= pref_min for c in exact_editions)
+                if not exact_editions or (want_pref and not pref_ok):
+                    try:
+                        group_rels = mb.releases_in_group(top["release_group"])
+                    except ProviderError:
+                        group_rels = []
+                    have_ids = {c["id"] for c in candidates}
+                    top_rg = next((r.get("release-group") for r in found if r.get("id") == top["id"]), None)
+                    top_mb_score = top.get("mb_score") or 90
+                    for r in group_rels:
+                        rid = r.get("id")
+                        if not rid or rid in have_ids:
+                            continue
+                        enriched = {
+                            **r,
+                            "release-group": r.get("release-group") or top_rg or {"id": top["release_group"]},
+                            "score": r.get("score") if isinstance(r.get("score"), int) else top_mb_score,
+                        }
+                        c = summarize(enriched)
+                        if exact_editions and c["track_count"] != len(infos):
+                            continue
+                        c["score"] = score_candidate(c, infos, album, artist, fs)
+                        c["current"] = c["id"] == current
+                        candidates.append(c)
+                        have_ids.add(rid)
+
         if not body.release.strip() and catalogs.available() and (album or artist) \
                 and (not candidates or max(c["score"] for c in candidates) < 70):
             # Fallback: MusicBrainz is off, down, has nothing, or nothing it has fits well.
             try:
                 for r in catalogs.search(album, artist):
                     c = summarize(r)
-                    c["score"] = score_candidate(c, infos, album, artist)
+                    c["score"] = score_candidate(c, infos, album, artist, fs)
                     c["current"] = False
                     candidates.append(c)
             except ProviderError as exc:
                 if not candidates:
                     raise HTTPException(502, mb_error or str(exc)) from exc
         if not body.release.strip():  # preferences only reorder; the score stays what it is
-            candidates.sort(key=lambda c: (not c["current"], -(c["score"] + edition_fit(c, editions.prefs, len(rels)))))
+            def _rank(c: dict) -> tuple:
+                sig = candidate_signals(c, infos, fs)
+                return (
+                    not c["current"],
+                    -(c["score"] + edition_fit(c, editions.prefs, len(rels))),
+                    -int(sig["barcode"]),
+                    -int(sig["catno"]),
+                    padded_date(c["date"]),
+                )
+            candidates.sort(key=_rank)
+            candidates = candidates[:15]
         return {"query": {"album": album, "artist": artist, "files": len(rels)}, "current": current or None,
                 "candidates": candidates, "recordings": {}, "note": f"MusicBrainz didn't answer ({mb_error}), so these come from other sources." if mb_error else None}
 
@@ -522,12 +615,12 @@ def register(app, shared) -> None:
         require_connection("musicbrainz")
         return mb.release(mbid, fresh=fresh)
 
-    def mb_proposal(body: MBProposalIn) -> tuple[dict, dict]:
+    def mb_proposal(body: MBProposalIn, *, pre_read=None) -> tuple[dict, dict]:
         """What applying this release would change, per file. Returns (proposal, release)."""
         require_matching()
         require_library()
         rels = mb_targets(body)
-        infos, metas, errors = mb_read(rels)
+        infos, metas, errors = pre_read if pre_read is not None else mb_read(rels)
         try:
             release = refresh_release(infos, body.release, body.fresh) if body.refresh else get_release(mb_release_id(body.release))
         except ProviderError as exc:
@@ -637,10 +730,13 @@ def register(app, shared) -> None:
              "fields": [{"key": k, "label": labels.get(k) or MB_ID_LABELS.get(k, k)} for k in keys]}
             for gid, label, keys in MB_FIELD_GROUPS
         ]
+        fit_score, max_length_diff = pairing_fit(infos, pairs)
         return {
             "release": summary,
             "tracks": [t.to_dict() for t in tracks],
             "files": files,
+            "fit": round(fit_score, 3),
+            "max_length_diff": round(max_length_diff, 1),
             "groups": groups,
             "fields": sorted(wanted),
             "mode": body.mode, "cover": body.cover,
@@ -660,6 +756,79 @@ def register(app, shared) -> None:
                 and not any(f["changes"] or f["held"] for f in proposal["files"]):
             refresh_store.remember(release["id"], release_fingerprint(release))
         return proposal
+
+    def pick_best_match(paths: list[str], candidates: list[dict], recordings: dict,
+                        confident_fn, max_tries: int = 3, *, pre_read=None) -> tuple[dict, dict, list[dict], bool]:
+        """Preview ``candidates[0]`` and, if it isn't confident or its track lengths are loose (> 3 s),
+        check up to ``max_tries - 1`` close runner-ups so Inbox and Auto-match pick the exact pressing.
+        Reads the audio files from disk only once across all candidate checks."""
+        rels = _unique(paths)
+        pre_read = pre_read if pre_read is not None else mb_read(rels)
+        infos = pre_read[0]
+        fs = file_signals(infos)
+
+        def preview_one(release_id: str) -> dict:
+            proposal, _ = mb_proposal(MBProposalIn(paths=rels, release=release_id, recordings=recordings), pre_read=pre_read)
+            return proposal
+
+        best = candidates[0]
+        proposal = preview_one(best["id"])
+        files = [f for f in proposal["files"] if not f["error"]]
+        exact = confident_fn(best, files)
+        best_fit = float(proposal.get("fit") or 0.0)
+        best_diff = float(proposal.get("max_length_diff") or 0.0)
+        best_sig = candidate_signals(best, infos, fs)
+        # Fast path: top candidate is already confident with tight track lengths OR an exact barcode/catno match.
+        if exact and (best_diff <= 3.0 or best_sig["barcode"] or best_sig["catno"]):
+            return best, proposal, files, True
+        if best.get("single") or len(candidates) <= 1 or max_tries <= 1:
+            return best, proposal, files, exact
+
+        best_ed = edition_fit(best, editions.prefs, len(rels))
+        best_high = sum(1 for f in files if f.get("confidence") == "high")
+        tried = {best["id"]}
+        for cand in candidates[1:]:
+            if len(tried) >= max_tries:
+                break
+            if cand["id"] in tried:
+                continue
+            if exact:
+                # Top candidate is already confident; only inspect runner-ups that could be a tighter-duration pressing.
+                if cand.get("track_count") != len(rels) or cand.get("score", 0) < best.get("score", 0) - 5:
+                    continue
+                if edition_fit(cand, editions.prefs, len(rels)) < best_ed - 1:
+                    continue
+            else:
+                if cand.get("score", 0) < best.get("score", 0) - 10:
+                    continue
+                # For a full album, a runner-up with a different track count can never satisfy confident().
+                if not cand.get("single") and len(rels) > 1 and cand.get("track_count") != len(rels):
+                    continue
+            tried.add(cand["id"])
+            try:
+                p2 = preview_one(cand["id"])
+            except HTTPException:
+                continue
+            f2 = [f for f in p2["files"] if not f["error"]]
+            ex2 = confident_fn(cand, f2)
+            fit2 = float(p2.get("fit") or 0.0)
+            diff2 = float(p2.get("max_length_diff") or 0.0)
+            high2 = sum(1 for f in f2 if f.get("confidence") == "high")
+            better = False
+            if ex2 and not exact:
+                better = True
+            elif ex2 and exact:
+                # Prefer a clearly tighter duration fit (e.g. exact pressing vs remaster), not a tiny 1s nudge.
+                better = (fit2 >= best_fit + 0.05) or (best_diff - diff2 >= 3.0 and fit2 >= best_fit)
+            elif not exact and not ex2:
+                better = (high2, fit2, cand.get("score", 0)) > (best_high, best_fit, best.get("score", 0))
+            if better:
+                best, proposal, files, exact = cand, p2, f2, ex2
+                best_fit, best_diff, best_high = fit2, diff2, high2
+                best_ed = edition_fit(best, editions.prefs, len(rels))
+                if exact and best_diff <= 2.0:
+                    break
+        return best, proposal, files, exact
 
     cover_cache: OrderedDict[tuple[str, int | None, str], bytes | None] = OrderedDict()
     cover_lock = threading.Lock()
@@ -887,5 +1056,6 @@ def register(app, shared) -> None:
     shared.share(
         refresh_store=refresh_store, refresh_checker=refresh_checker,
         catalogs=catalogs, mb_apply=mb_apply, mb_identify=mb_identify, mb_preview=mb_preview,
-        mb_read=mb_read, mb_search=mb_search, most_common=most_common,
+        mb_read=mb_read, mb_search=mb_search, mb_search_plan=mb_search_plan, most_common=most_common,
+        pick_best_match=pick_best_match,
     )
