@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from codetta.core.providers import ProviderError
 
@@ -146,11 +147,17 @@ def normalize_isrc(raw: str | None) -> str:
 # --- Text helpers ---------------------------------------------------------------------
 
 
+_NON_WORD = re.compile(r"[^\w]+")
+
+
+@lru_cache(maxsize=4096)
 def _norm(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text or "").casefold()
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    text = text.replace("&", " and ")
-    return " ".join(re.sub(r"[^\w]+", " ", text).split())
+    text = text or ""
+    if not text.isascii():
+        text = unicodedata.normalize("NFKD", text)
+        text = "".join(c for c in text if not unicodedata.combining(c))
+    text = text.casefold().replace("&", " and ")
+    return " ".join(_NON_WORD.sub(" ", text).split())
 
 
 def similarity(a: str, b: str) -> float:
@@ -175,6 +182,7 @@ _FEAT = re.compile(r"\s*[(\[]?\s*\b(?:ft|feat|featuring)\b\.?\s+[^)\]]*[)\]]?", 
 _SPLIT_ARTIST = re.compile(r"\s+(?:ft|feat|featuring)\b\.?\s+|\s+x\s+|\s*,\s*", re.IGNORECASE)
 
 
+@lru_cache(maxsize=4096)
 def clean_title(title: str) -> str:
     """"Frontin ft. Jay-Z (Official Audio)" -> "Frontin"; "Dreams (Remastered) (Official Video)" -> "Dreams"."""
     prev = None

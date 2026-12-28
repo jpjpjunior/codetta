@@ -107,6 +107,7 @@ class RefreshStore:
         self.version = 0  # bumps when what the check found changes
         self.matches_version = 0  # bumps when non-MusicBrainz catalog matches change
         self._catalog_paths: frozenset[str] | None = None
+        self._match_history: list[tuple[int, frozenset[str]]] = []
 
     def seen(self, release: str) -> dict[str, str] | None:
         with self.lock:
@@ -138,6 +139,9 @@ class RefreshStore:
             )
             self._catalog_paths = None
             self.matches_version += 1
+            self._match_history.append((self.matches_version, frozenset(items)))
+            if len(self._match_history) > 64:
+                self._match_history = self._match_history[-64:]
 
     def matched_catalog_paths(self) -> frozenset[str]:
         """Paths matched via Deezer, iTunes, or Discogs (cached in memory)."""
@@ -153,7 +157,7 @@ class RefreshStore:
         if not pairs:
             return
         with self.lock:
-            changed = False
+            touched: list[str] = []
             for src, dst in pairs:
                 row = self.db.execute(
                     "SELECT release, source, at FROM catalog_matches WHERE path = ?", (src,)
@@ -164,10 +168,26 @@ class RefreshStore:
                         "INSERT OR REPLACE INTO catalog_matches(path, release, source, at) VALUES (?, ?, ?, ?)",
                         (dst, row[0], row[1], row[2]),
                     )
-                    changed = True
-            if changed:
+                    touched.extend((src, dst))
+            if touched:
                 self._catalog_paths = None
                 self.matches_version += 1
+                self._match_history.append((self.matches_version, frozenset(touched)))
+                if len(self._match_history) > 64:
+                    self._match_history = self._match_history[-64:]
+
+    def changed_catalog_paths_since(self, since_version: int) -> set[str] | None:
+        """Paths whose catalog-match state changed since ``since_version`` (None if history rolled over)."""
+        with self.lock:
+            if since_version == self.matches_version:
+                return set()
+            if not self._match_history or since_version < self._match_history[0][0] - 1:
+                return None
+            out: set[str] = set()
+            for v, paths in self._match_history:
+                if v > since_version:
+                    out.update(paths)
+            return out
 
     def record(self, folder: str, release: str, changes: int, keys: list[str], album: str, artist: str,
                tracks: int) -> None:

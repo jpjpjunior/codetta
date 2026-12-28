@@ -235,11 +235,15 @@ def register(app, shared) -> None:
     def infos(cat) -> dict[str, SongInfo]:
         refresh_store = getattr(shared, "refresh_store", None)
         matches_ver = refresh_store.matches_version if refresh_store is not None else 0
-        key = (cat.key, matches_ver)
+        lib_key = (cat.key, matches_ver)
         with cache_lock:
-            if cache["cat"] != key:
+            if cache.get("infos_cat") != cat.key:
+                cache["infos_cat"] = cat.key
+                cache["infos"] = song_infos(cat)
+            if cache["cat"] != lib_key:
                 extra = refresh_store.matched_catalog_paths() if refresh_store is not None else frozenset()
-                cache.update(cat=key, infos=song_infos(cat), library=library_profile(cat, extra_matched=extra))
+                cache["cat"] = lib_key
+                cache["library"] = library_profile(cat, extra_matched=extra)
             return cache["infos"]
 
     def track_of(cat, path: str) -> dict:

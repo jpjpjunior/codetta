@@ -743,14 +743,30 @@ class CatalogCache:
                 return cat
         if due:
             sig = self.signature()
-            if sig != self._sig:
-                with self._lock:
+            start_thread = None
+            with self._lock:
+                if sig != self._sig and not self._building:
                     self._building = True
-                    thread = threading.Thread(target=self._build, args=(sig,), name="music-apps-catalog", daemon=True)
-                    self._thread = thread
-                thread.start()
-        if wait > 0 and thread is not None and thread.is_alive():
-            thread.join(timeout=wait)
+                    start_thread = threading.Thread(target=self._build, args=(sig,), name="music-apps-catalog", daemon=True)
+                    self._thread = start_thread
+                    thread = start_thread
+            if start_thread is not None:
+                start_thread.start()
+        if wait > 0:
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=wait)
+            follow_thread = None
             with self._lock:
                 cat = self._catalog or cat
+                if fresh and not self._building:
+                    sig2 = self.signature()
+                    if sig2 != self._sig:
+                        self._building = True
+                        follow_thread = threading.Thread(target=self._build, args=(sig2,), name="music-apps-catalog", daemon=True)
+                        self._thread = follow_thread
+            if follow_thread is not None:
+                follow_thread.start()
+                follow_thread.join(timeout=max(0.1, wait / 2))
+                with self._lock:
+                    cat = self._catalog or cat
         return cat

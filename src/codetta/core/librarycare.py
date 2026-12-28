@@ -74,10 +74,11 @@ class LibraryCareStore:
                 self.paused = paused
             self.save()
 
-    def record(self, folder: str, status: str, note: str = "", title: str = "") -> None:
+    def record(self, folder: str, status: str, note: str = "", title: str = "", *, save: bool = True) -> None:
         with self.lock:
             self.albums[folder] = {"status": status, "note": note, "title": title, "at": int(time.time())}
-            self.save()
+            if save:
+                self.save()
 
     def ignore(self, folder: str, on: bool = True) -> None:
         """Leave an album alone for good (``on``), or look at it again."""

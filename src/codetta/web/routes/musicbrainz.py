@@ -7,6 +7,7 @@ import re
 import threading
 import urllib.parse
 from collections import OrderedDict
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from typing import Literal
@@ -119,26 +120,83 @@ def register(app, shared) -> None:
             raise HTTPException(422, f"Too many files for one album (max {MAX_PATHS_PER_REQUEST}).")
         return rels
 
+    MB_READ_CACHE_MAX = 512
+    mb_read_cache: OrderedDict[str, tuple[int, int, FileInfo, TrackMetadata]] = OrderedDict()
+    mb_read_lock = threading.Lock()
+
+    def _build_file_info(rel: str, meta: TrackMetadata) -> FileInfo:
+        one = lambda key: (meta.tags.get(key) or [""])[0].strip()
+        yr_raw = one("date") or one("originaldate")
+        yr = yr_raw[:4] if len(yr_raw) >= 4 and yr_raw[:4].isdigit() else ""
+        isrcs = tuple(dict.fromkeys(code for raw in (meta.tags.get("isrc") or ()) if (code := normalize_isrc(raw))))
+        return FileInfo(
+            path=rel, title=one("title"), artist=one("artist"), album=one("album"),
+            albumartist=one("albumartist"), tracknumber=number(one("tracknumber")),
+            discnumber=number(one("discnumber")), duration=meta.duration, albumid=one("musicbrainz_albumid").lower(),
+            barcode=normalize_barcode(one("barcode")), catalognumber=one("catalognumber"),
+            year=yr, isrcs=isrcs,
+        )
+
+    def _evict_mb_read(paths: Iterable[str]) -> None:
+        with mb_read_lock:
+            for p in paths:
+                mb_read_cache.pop(p, None)
+
     def mb_read(rels: list[str]) -> tuple[list[FileInfo], dict[str, TrackMetadata], dict[str, str]]:
-        infos, metas, errors = [], {}, {}
+        """Read tags/duration for ``rels`` once, reusing a stat-validated cache across Search → Preview → Apply
+        and parallelizing cold disk reads on albums with >4 tracks."""
+        hits: dict[str, tuple[FileInfo, TrackMetadata]] = {}
+        misses: list[tuple[str, object, int | None, int | None]] = []
+        errors: dict[str, str] = {}
         for rel in rels:
             try:
-                meta = engine.load_metadata(library.resolve(rel))
-            except (MetadataError, LibraryPathError, OSError) as exc:
+                target = library.resolve(rel)
+                st = target.stat()
+                mtime_ns, size = st.st_mtime_ns, st.st_size
+            except (LibraryPathError, OSError) as exc:
                 errors[rel] = str(exc)
                 continue
-            metas[rel] = meta
-            one = lambda key: (meta.tags.get(key) or [""])[0].strip()
-            yr_raw = one("date") or one("originaldate")
-            yr = yr_raw[:4] if len(yr_raw) >= 4 and yr_raw[:4].isdigit() else ""
-            isrcs = tuple(dict.fromkeys(code for raw in (meta.tags.get("isrc") or ()) if (code := normalize_isrc(raw))))
-            infos.append(FileInfo(
-                path=rel, title=one("title"), artist=one("artist"), album=one("album"),
-                albumartist=one("albumartist"), tracknumber=number(one("tracknumber")),
-                discnumber=number(one("discnumber")), duration=meta.duration, albumid=one("musicbrainz_albumid").lower(),
-                barcode=normalize_barcode(one("barcode")), catalognumber=one("catalognumber"),
-                year=yr, isrcs=isrcs,
-            ))
+            with mb_read_lock:
+                cached = mb_read_cache.get(rel)
+                if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+                    mb_read_cache.move_to_end(rel)
+                    hits[rel] = (cached[2], cached[3])
+                    continue
+            misses.append((rel, target, mtime_ns, size))
+
+        def load_one(item: tuple[str, object, int | None, int | None]):
+            rel, target, mtime_ns, size = item
+            try:
+                meta = engine.load_metadata(target)
+            except (MetadataError, LibraryPathError, OSError) as exc:
+                return rel, None, None, mtime_ns, size, str(exc)
+            return rel, _build_file_info(rel, meta), meta, mtime_ns, size, None
+
+        if len(misses) > 4:
+            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="codetta-read") as pool:
+                loaded = list(pool.map(load_one, misses))
+        else:
+            loaded = [load_one(item) for item in misses]
+
+        with mb_read_lock:
+            for rel, info, meta, mtime_ns, size, err in loaded:
+                if err is not None:
+                    errors[rel] = err
+                    mb_read_cache.pop(rel, None)
+                else:
+                    hits[rel] = (info, meta)
+                    if mtime_ns is not None and size is not None:
+                        mb_read_cache[rel] = (mtime_ns, size, info, meta)
+                        mb_read_cache.move_to_end(rel)
+            while len(mb_read_cache) > MB_READ_CACHE_MAX:
+                mb_read_cache.popitem(last=False)
+
+        infos, metas = [], {}
+        for rel in rels:
+            got = hits.get(rel)
+            if got is not None:
+                infos.append(got[0])
+                metas[rel] = got[1]
         return infos, metas, errors
 
     def most_common(values) -> str:
@@ -312,7 +370,9 @@ def register(app, shared) -> None:
                     if found:
                         for r in found:
                             sr = summarize(r)
-                            if sr["track_count"] == len(infos) and score_candidate(sr, infos, album, artist, fs) >= 90:
+                            sig = candidate_signals(sr, infos, fs)
+                            sc = score_candidate(sr, infos, album, artist, fs)
+                            if sr["track_count"] == len(infos) and (sc >= 90 or ((sig["barcode"] or sig["catno"]) and sc >= 75)):
                                 exact_hit = True
                                 break
                 if not exact_hit and (album or artist):
@@ -615,7 +675,7 @@ def register(app, shared) -> None:
         require_connection("musicbrainz")
         return mb.release(mbid, fresh=fresh)
 
-    def mb_proposal(body: MBProposalIn, *, pre_read=None) -> tuple[dict, dict]:
+    def mb_proposal(body: MBProposalIn, *, pre_read=None, check_art: bool = True) -> tuple[dict, dict]:
         """What applying this release would change, per file. Returns (proposal, release)."""
         require_matching()
         require_library()
@@ -644,6 +704,10 @@ def register(app, shared) -> None:
             now = fingerprint((t.id, track_tags(release, t, raw_album)) for t in release_tracks(release))
             since = changed_keys(seen, now) if seen is not None else None
             hand = hand_edits(*activity.history(), rels)
+        # Load per-match automations once per album instead of re-reading config files on every track.
+        auto = getattr(shared, "auto_changes", None)
+        rules = shared.artist_rules() if hasattr(shared, "artist_rules") else []
+        scripts = shared.tagger_scripts() if hasattr(shared, "tagger_scripts") else []
         script_album: dict = {}  # what tagger scripts' $set_a keep, shared by this album's songs
         script_run: dict = {}
         files = []
@@ -671,7 +735,6 @@ def register(app, shared) -> None:
                     changes[key] = {"old": old, "new": new}
                 # Settings → Library → After every match: Actions that run by themselves (Move "feat." to
                 # the title…), on the song as the match leaves it, in the same write and the same undo.
-                auto = getattr(shared, "auto_changes", None)
                 if auto:
                     after = {**meta.tags, **{k: c["new"] for k, c in changes.items()}}
                     for key, (new, label) in auto(after).items():
@@ -683,7 +746,6 @@ def register(app, shared) -> None:
                             continue
                         changes[key] = {"old": old, "new": new or [], "by": label}
                 # Settings → Library → Artist name rules (#70): standardize albumartist on every match.
-                rules = shared.artist_rules() if hasattr(shared, "artist_rules") else []
                 if rules:
                     after = {**meta.tags, **{k: c["new"] for k, c in changes.items()}}
                     for key, new in apply_tag_rules(after, rules).items():
@@ -696,7 +758,6 @@ def register(app, shared) -> None:
                         changes[key] = {"old": old, "new": new, "by": "Artist name rules"}
                 # Settings → Library → Tagger scripts (Picard's), on the song as the match and the actions leave
                 # it, in the same write and undo: Picard runs them before it saves (#48).
-                scripts = shared.tagger_scripts() if hasattr(shared, "tagger_scripts") else []
                 if scripts:
                     after = {**meta.tags, **{k: c["new"] for k, c in changes.items()}}
                     src = Source(rel, after, meta.format or "", "", sound_of(meta))
@@ -709,12 +770,20 @@ def register(app, shared) -> None:
                             continue
                         changes[key] = {"old": old, "new": new, "by": "Tagger scripts"}
             held_total += len(held)
-            target = library.resolve(rel)
-            try:
-                mtime = target.stat().st_mtime_ns
-            except OSError:
-                mtime = None
-            has_art = art_info(rel, target, mtime) is not None
+            if check_art:
+                target = library.resolve(rel)
+                try:
+                    st = target.stat()
+                    mtime, size = st.st_mtime_ns, st.st_size
+                except OSError:
+                    mtime, size = None, None
+                idx_art = lib_index.art_meta(rel) if mtime is not None else None
+                if idx_art is not None and idx_art[0] == mtime and idx_art[1] == size:
+                    has_art = idx_art[2] is not None
+                else:
+                    has_art = art_info(rel, target, mtime) is not None
+            else:
+                has_art = False
             files.append({
                 "path": rel, "error": None,
                 "track": pairing.track.to_dict() if pairing.track else None,
@@ -768,7 +837,10 @@ def register(app, shared) -> None:
         fs = file_signals(infos)
 
         def preview_one(release_id: str) -> dict:
-            proposal, _ = mb_proposal(MBProposalIn(paths=rels, release=release_id, recordings=recordings), pre_read=pre_read)
+            proposal, _ = mb_proposal(
+                MBProposalIn(paths=rels, release=release_id, recordings=recordings),
+                pre_read=pre_read, check_art=False,
+            )
             return proposal
 
         best = candidates[0]
@@ -779,7 +851,7 @@ def register(app, shared) -> None:
         best_diff = float(proposal.get("max_length_diff") or 0.0)
         best_sig = candidate_signals(best, infos, fs)
         # Fast path: top candidate is already confident with tight track lengths OR an exact barcode/catno match.
-        if exact and (best_diff <= 3.0 or best_sig["barcode"] or best_sig["catno"]):
+        if exact and (best_diff <= 3.0 or (best_fit >= 0.96 and best_diff <= 4.0) or best_sig["barcode"] or best_sig["catno"]):
             return best, proposal, files, True
         if best.get("single") or len(candidates) <= 1 or max_tries <= 1:
             return best, proposal, files, exact
@@ -933,11 +1005,10 @@ def register(app, shared) -> None:
                 cover_lists.popitem(last=False)
         return {"images": images}
 
-    @app.post("/api/musicbrainz/apply")
-    def mb_apply(body: MBProposalIn) -> dict:
+    def mb_apply_plan(body: MBProposalIn, *, pre_read=None) -> dict:
         """Write the release's tags (and cover) to the paired files: one activity
         entry, undoable as a whole."""
-        proposal, release = mb_proposal(body)
+        proposal, release = mb_proposal(body, pre_read=pre_read)
         summary = proposal["release"]
         art, art_error = None, None
         if any(f.get("cover") for f in proposal["files"]):
@@ -1008,7 +1079,9 @@ def register(app, shared) -> None:
         elif summary.get("source") and summary.get("source") != "musicbrainz" and paired_ok:
             refresh_store.record_catalog_match(paired_ok, summary["id"], summary["source"])
         # Every file that changed, including one whose tags saved but cover didn't.
-        lib_index.mark_dirty({r["path"] for r in results if r["ok"]} | set(tag_undo) | set(art_undo))
+        changed_paths = {r["path"] for r in results if r["ok"]} | set(tag_undo) | set(art_undo)
+        _evict_mb_read(changed_paths)
+        lib_index.mark_dirty(changed_paths)
         # Clear any folder sitting in Auto-match's "Need you" list once all its tracks have been matched.
         care_store = getattr(shared, "care", None)
         if care_store is not None and paired_ok and not failed_paths:
@@ -1033,6 +1106,12 @@ def register(app, shared) -> None:
             "failed": sum(not r["ok"] for r in results),
             "cover_error": art_error,
         }
+
+    @app.post("/api/musicbrainz/apply")
+    def mb_apply(body: MBProposalIn) -> dict:
+        """Write the release's tags (and cover) to the paired files: one activity
+        entry, undoable as a whole."""
+        return mb_apply_plan(body)
 
     # --- Updates on MusicBrainz: matched albums checked in the background (see core/mbrefresh.py) ---
 
@@ -1077,7 +1156,7 @@ def register(app, shared) -> None:
 
     shared.share(
         refresh_store=refresh_store, refresh_checker=refresh_checker,
-        catalogs=catalogs, mb_apply=mb_apply, mb_identify=mb_identify, mb_preview=mb_preview,
+        catalogs=catalogs, mb_apply=mb_apply_plan, mb_identify=mb_identify, mb_preview=mb_preview,
         mb_read=mb_read, mb_search=mb_search, mb_search_plan=mb_search_plan, most_common=most_common,
         pick_best_match=pick_best_match,
     )

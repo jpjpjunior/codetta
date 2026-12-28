@@ -27,7 +27,9 @@ from codetta.core.health import (
 from codetta.core.musicbrainz import ID_LABELS as MB_ID_LABELS
 from codetta.core.tagmap import FIELDS
 from codetta.core.health import (
-    run as health_run,
+    build_state as health_build_state,
+    materialize as health_materialize,
+    update_folders as health_update_folders,
 )
 from codetta.core.health import BY_ID as HEALTH_BY_ID
 from codetta.core.health import _album_folder
@@ -73,7 +75,10 @@ def register(app, shared) -> None:
                 "fix": None, "actions": ["open", "refresh"],
             })
         return out
-    health_cache: dict = {"key": None, "index_version": 0, "data": None, "at": 0.0, "fixed": {}, "complete": False}
+    health_cache: dict = {
+        "key": None, "index_version": 0, "matches_version": 0, "skip": None,
+        "state": None, "data": None, "at": 0.0, "full_at": 0.0, "fixed": {}, "complete": False,
+    }
     health_lock = threading.Lock()
 
     health_compute_lock = threading.Lock()
@@ -86,15 +91,61 @@ def register(app, shared) -> None:
         with health_compute_lock:
             lib_index.flush_dirty()
             idx_ver = lib_index.version
-            key = (idx_ver, refresh_store.matches_version)
+            m_ver = refresh_store.matches_version
+            key = (idx_ver, m_ver)
             complete = lib_index.status().ready  # made from the whole library, not mid-way through the first scan
             inbox_folder = inbox.settings.folder
-            skip = [inbox_folder] if inbox_folder and not is_special(inbox_folder) else []
-            matched = lib_index.paths_with_any(MB_RELEASE_KEYS) | refresh_store.matched_catalog_paths()
-            data = health_run(lib_index.iter_tracks(), folder_has_image(library.resolve),
-                              matched, skip, folder_has_cue(library.resolve))
+            skip = tuple([inbox_folder] if inbox_folder and not is_special(inbox_folder) else [])
+            now = time.time()
             with health_lock:
-                health_cache.update(data=data, key=key, index_version=idx_ver, at=time.time(), complete=complete)
+                prev_state = health_cache["state"]
+                prev_idx = health_cache["index_version"]
+                prev_m = health_cache["matches_version"]
+                prev_skip = health_cache["skip"]
+                prev_complete = health_cache["complete"]
+                full_age = now - health_cache["full_at"]
+            can_incremental = (
+                prev_state is not None and prev_complete and complete and prev_skip == skip and full_age <= 600
+            )
+            dirty_folders: set[str] | None = None
+            if can_incremental:
+                idx_changed = lib_index.changed_paths_since(prev_idx)
+                m_changed = refresh_store.changed_catalog_paths_since(prev_m)
+                if idx_changed is not None and m_changed is not None:
+                    dirty_folders = {_album_folder(p) for p in (idx_changed | m_changed) if not is_special(p)}
+                    if len(dirty_folders) > 50:
+                        dirty_folders = None
+            has_img = folder_has_image(library.resolve)
+            has_cue = folder_has_cue(library.resolve)
+            if dirty_folders is not None and prev_state is not None:
+                if dirty_folders:
+                    dirty_tracks = lib_index.tracks_in_folders(dirty_folders, include_folder_art=False)
+                    dirty_matched = {
+                        p for p, t in dirty_tracks
+                        if any(
+                            isinstance(v, str) and v.strip()
+                            for k in MB_RELEASE_KEYS
+                            for v in ((t.get("tags") or {}).get(k) or ())
+                        )
+                    } | refresh_store.matched_catalog_paths()
+                    health_update_folders(prev_state, dirty_folders, dirty_tracks, has_img, dirty_matched, skip, has_cue)
+                data = health_materialize(prev_state)
+                with health_lock:
+                    health_cache.update(
+                        data=data, key=key, index_version=idx_ver, matches_version=m_ver,
+                        at=now, complete=complete,
+                    )
+                return
+            matched = lib_index.paths_with_any(MB_RELEASE_KEYS) | refresh_store.matched_catalog_paths()
+            state = health_build_state(
+                lib_index.iter_tracks(include_folder_art=False), has_img, matched, skip, has_cue,
+            )
+            data = health_materialize(state)
+            with health_lock:
+                health_cache.update(
+                    state=state, data=data, key=key, index_version=idx_ver, matches_version=m_ver,
+                    skip=skip, at=now, full_at=now, complete=complete,
+                )
 
     def health_refreshing() -> bool:
         t = health_worker["thread"]
@@ -102,13 +153,13 @@ def register(app, shared) -> None:
 
     def health_data(wait: float = 0.0) -> dict:
         """Every issue. The first check waits for the answer; after that, a change to the library
-        (or 10 minutes, for cover files) re-checks in the background (waiting briefly when the user
-        opens Library health so freshly tagged albums disappear on the first open)."""
+        (or 10 minutes, for cover files) re-checks incrementally in milliseconds (or in the background
+        for a full rescan, waiting briefly when Library health opens)."""
         lib_index.flush_dirty()
         want = health_key()
         with health_lock:
             data = health_cache["data"]
-            stale = health_cache["key"] != want or time.time() - health_cache["at"] > 600
+            stale = health_cache["key"] != want or time.time() - health_cache["full_at"] > 600
             partial = not health_cache["complete"] and lib_index.status().ready
         if data is None or partial:  # never show an answer from half a library once the whole one is read
             health_compute()

@@ -544,21 +544,25 @@ def _album_key(a: Album) -> tuple[str, str] | None:
 
 
 def _duplicate_issue(group: list[Album]) -> dict:
-    first, *rest = sorted(group, key=lambda a: a.folder)
+    group = sorted(group, key=lambda a: a.folder)
+    first, *rest = group
     issue = _issue("duplicate_album", first, f"Also in {len(rest)} other folder{'s' if len(rest) != 1 else ''}",
                    [], [a.folder for a in group], None, ("open",))
-    issue["folders"] = [a.folder for a in sorted(group, key=lambda a: a.folder)]
+    issue["folders"] = [a.folder for a in group]
     if all(a.folder for a in group) and not any(b.folder.startswith(a.folder + "/") for a in group for b in group):
         _offer_keep(issue, [[_album_choice(a) for a in group]], "album")  # (never a folder inside another one)
     return issue
 
 
-def album_summary(album: Album) -> dict:
+def album_summary(album: Album, has_folder_image: Callable[[str], bool] | None = None,
+                  matched_paths: set[str] | frozenset[str] = frozenset()) -> dict:
     """What the duplicate-album choice shows and weighs, worked out while the album is still whole."""
     tracks = [t for _, t in album.tracks if not t.get("error")]
     q = audio_quality.album_quality([audio_quality.quality(t) for t in tracks])
-    return {"songs": len(album.tracks), "q": q, "art": any(t.get("art") for t in tracks),
-            "matched": any(_first(t.get("tags") or {}, k) for t in tracks for k in MB_RELEASE_KEYS),
+    has_art = any(t.get("art") for t in tracks) or (bool(has_folder_image(album.folder)) if has_folder_image else False)
+    matched = (any(p in matched_paths for p, _ in album.tracks)
+               or any(_first(t.get("tags") or {}, k) for t in tracks for k in MB_RELEASE_KEYS))
+    return {"songs": len(album.tracks), "q": q, "art": has_art, "matched": matched,
             "ntags": max((t.get("ntags") or 0 for t in tracks), default=0)}
 
 
@@ -597,49 +601,114 @@ def _album_folder(path: str) -> str:
     return folder
 
 
+@dataclass
+class HealthState:
+    """Per-album-folder cached health results, enabling O(dirty_folders) incremental updates."""
+    by_folder: dict[str, dict] = field(default_factory=dict)
+
+
+def _folder_entry(album: Album, has_folder_image: Callable[[str], bool],
+                  matched_paths: set[str] | frozenset[str],
+                  has_cue: Callable[[str], bool]) -> dict:
+    img_cached: list[bool] = []
+
+    def album_has_image(folder: str) -> bool:
+        if folder != album.folder:
+            return bool(has_folder_image(folder))
+        if not img_cached:
+            img_cached.append(bool(has_folder_image(folder)))
+        return img_cached[0]
+
+    issues = check_album(album, album_has_image, has_cue)
+    is_album = album.is_album
+    unmatched = 1 if (is_album and not any(p in matched_paths for p, _ in album.tracks)) else 0
+    dup_key = _album_key(album) if is_album else None
+    light = None
+    if dup_key:  # keep a light copy (names only) for the duplicate check
+        light = Album(album.folder, [(p, {"tags": {k: t["tags"].get(k, "") for k in ("album", "albumartist", "artist")}})
+                                     for p, t in album.tracks[:3]])
+        light.summary = album_summary(album, album_has_image, matched_paths)
+    return {"issues": issues, "tracks": len(album.tracks), "is_album": is_album,
+            "unmatched": unmatched, "dup_key": dup_key, "light": light}
+
+
+def build_state(tracks: Iterable[tuple[str, dict]], has_folder_image: Callable[[str], bool],
+                matched_paths: set[str] | frozenset[str] = frozenset(), skip: Iterable[str] = (),
+                has_cue: Callable[[str], bool] = lambda folder: False) -> HealthState:
+    """Stream all tracks in path order and build a reusable per-folder ``HealthState``."""
+    if isinstance(tracks, list):
+        tracks = sorted(tracks, key=lambda x: x[0])
+    skip_p = tuple(s.rstrip("/") + "/" for s in skip if s)
+    state = HealthState()
+    open_albums: dict[str, Album] = {}  # albums whose files may still come (nested folders interleave)
+
+    for path, track in tracks:
+        if is_special(path) or (skip_p and path.startswith(skip_p)):
+            continue
+        folder = _album_folder(path)
+        for key in [k for k in open_albums if k and k != folder and not path.startswith(k + "/")]:
+            alb = open_albums.pop(key)  # sorted input: this album's files are all behind us
+            state.by_folder[alb.folder] = _folder_entry(alb, has_folder_image, matched_paths, has_cue)
+        open_albums.setdefault(folder, Album(folder)).tracks.append((path, _slim(track)))
+    for alb in open_albums.values():
+        state.by_folder[alb.folder] = _folder_entry(alb, has_folder_image, matched_paths, has_cue)
+    return state
+
+
+def update_folders(state: HealthState, dirty_folders: Iterable[str],
+                   tracks: Iterable[tuple[str, dict]], has_folder_image: Callable[[str], bool],
+                   matched_paths: set[str] | frozenset[str] = frozenset(), skip: Iterable[str] = (),
+                   has_cue: Callable[[str], bool] = lambda folder: False) -> None:
+    """Recompute only ``dirty_folders`` inside ``state`` from their current indexed ``tracks``."""
+    dirty = set(dirty_folders)
+    if not dirty:
+        return
+    skip_p = tuple(s.rstrip("/") + "/" for s in skip if s)
+    for folder in dirty:
+        state.by_folder.pop(folder, None)
+    grouped: dict[str, Album] = {}
+    for path, track in tracks:
+        if is_special(path) or (skip_p and path.startswith(skip_p)):
+            continue
+        folder = _album_folder(path)
+        if folder not in dirty:
+            continue
+        grouped.setdefault(folder, Album(folder)).tracks.append((path, _slim(track)))
+    for folder, alb in grouped.items():
+        state.by_folder[folder] = _folder_entry(alb, has_folder_image, matched_paths, has_cue)
+
+
+_CATEGORY_ORDER = {c: i for i, c in enumerate(CATEGORIES)}
+
+
+def materialize(state: HealthState) -> dict:
+    """Assemble the public health summary and sorted issue list from ``state``."""
+    issues: list[dict] = []
+    dupes: dict[tuple[str, str], list[Album]] = {}
+    albums = folders = tracks = unmatched = 0
+    for entry in state.by_folder.values():
+        folders += 1
+        tracks += entry["tracks"]
+        if entry["is_album"]:
+            albums += 1
+            unmatched += entry["unmatched"]
+        if entry["issues"]:
+            issues.extend(entry["issues"])
+        if entry["dup_key"] and entry["light"] is not None:
+            dupes.setdefault(entry["dup_key"], []).append(entry["light"])
+    issues.extend(_duplicate_issue(g) for g in dupes.values() if len(g) > 1)
+    issues.sort(key=lambda i: (_CATEGORY_ORDER[i["category"]], i["folder"].casefold(), i["check"]))
+    return {"albums": albums, "folders": folders, "tracks": tracks, "unmatched": unmatched, "issues": issues}
+
+
 def run(tracks: Iterable[tuple[str, dict]], has_folder_image: Callable[[str], bool],
-        matched_paths: set[str] = frozenset(), skip: Iterable[str] = (),
+        matched_paths: set[str] | frozenset[str] = frozenset(), skip: Iterable[str] = (),
         has_cue: Callable[[str], bool] = lambda folder: False) -> dict:
     """Every issue (whatever the settings), plus a few numbers.
 
     Streams: ``tracks`` in path order (as the index gives them) is checked one album at a
     time, so a library of 100,000 tracks never sits in memory at once. A list is sorted first."""
-    if isinstance(tracks, list):
-        tracks = sorted(tracks, key=lambda x: x[0])
-    skip = tuple(s.rstrip("/") + "/" for s in skip if s)
-    issues: list[dict] = []
-    open_albums: dict[str, Album] = {}  # albums whose files may still come (nested folders interleave)
-    dupes: dict[tuple[str, str], list[Album]] = {}
-    stats = {"albums": 0, "folders": 0, "tracks": 0, "unmatched": 0}
-
-    def finish(album: Album) -> None:
-        stats["folders"] += 1
-        issues.extend(check_album(album, has_folder_image, has_cue))
-        if album.is_album:
-            stats["albums"] += 1
-            if not any(p in matched_paths for p, _ in album.tracks):
-                stats["unmatched"] += 1
-            key = _album_key(album)
-            if key:  # keep a light copy (names only) for the duplicate check at the end
-                light = Album(album.folder, [(p, {"tags": {k: t["tags"].get(k, "") for k in ("album", "albumartist", "artist")}})
-                                             for p, t in album.tracks[:3]])
-                light.summary = album_summary(album)  # the whole album's, for "Keep the best copy"
-                dupes.setdefault(key, []).append(light)
-
-    for path, track in tracks:
-        if is_special(path) or (skip and path.startswith(skip)):
-            continue
-        stats["tracks"] += 1
-        folder = _album_folder(path)
-        for key in [k for k in open_albums if k and k != folder and not path.startswith(k + "/")]:
-            finish(open_albums.pop(key))  # sorted input: this album's files are all behind us
-        open_albums.setdefault(folder, Album(folder)).tracks.append((path, _slim(track)))
-    for album in open_albums.values():
-        finish(album)
-    issues.extend(_duplicate_issue(g) for g in dupes.values() if len(g) > 1)
-    order = list(CATEGORIES)
-    issues.sort(key=lambda i: (order.index(i["category"]), i["folder"].casefold(), i["check"]))
-    return {**stats, "issues": issues}
+    return materialize(build_state(tracks, has_folder_image, matched_paths, skip, has_cue))
 
 
 def folder_has_image(root: Callable[[str], Path]) -> Callable[[str], bool]:
