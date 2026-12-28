@@ -925,7 +925,7 @@ class Pairing:
 def _fit_notes(f: FileInfo, t: TrackRef) -> tuple[float, list[str]]:
     """How well a file fits a track by title and length (0..1), and what looks off."""
     notes = []
-    title = similarity(f.title, t.title) if f.title else None
+    title = max(similarity(f.title, t.title), similarity(clean_title(f.title), clean_title(t.title))) if f.title else None
     diff = abs(f.duration - t.length) if f.duration and t.length else None
     if diff is not None and diff > 10:
         notes.append(f"Length differs by {round(diff)} s")
@@ -1039,8 +1039,8 @@ def pair_files(files: list[FileInfo], tracks: list[TrackRef],
         fit, notes = _fit_notes(f, t)
         if fit < 0.35 and len(notes) == 2:  # both title and length disagree: numbering is probably off
             continue
-        if f.title and similarity(f.title, t.title) < 0.6 and any(
-                o.id not in taken and o is not t and similarity(f.title, o.title) >= 0.85 for o in tracks):
+        if f.title and max(similarity(f.title, t.title), similarity(clean_title(f.title), clean_title(t.title))) < 0.6 and any(
+                o.id not in taken and o is not t and max(similarity(f.title, o.title), similarity(clean_title(f.title), clean_title(o.title))) >= 0.85 for o in tracks):
             continue  # the title clearly names another track: numbering is off, pair by title below
         result[f.path] = Pairing(t, "high" if not notes else "check", notes)
         taken.add(t.id)
@@ -1056,7 +1056,23 @@ def pair_files(files: list[FileInfo], tracks: list[TrackRef],
             continue
         f, t = left_files[fi], left_tracks[ti]
         notes = _fit_notes(f, t)[1]
-        result[f.path] = Pairing(t, "check", notes or ["Matched by title and length"])
+        # An unnumbered file with an unambiguous near-exact title + tight duration match is high confidence;
+        # a file whose existing track number contradicted the release still stays "check".
+        tsim = max(similarity(f.title, t.title), similarity(clean_title(f.title), clean_title(t.title))) if f.title else 0.0
+        diff = abs(f.duration - t.length) if f.duration and t.length else None
+        unambiguous = (
+            f.tracknumber is None and not notes and tsim >= 0.90 and diff is not None and diff <= 3.0
+            and not any(
+                oi != ti and oi not in used_t
+                and max(similarity(f.title, o.title), similarity(clean_title(f.title), clean_title(o.title))) >= 0.85
+                and (not (f.duration and o.length) or abs(f.duration - o.length) <= 5.0)
+                for oi, o in enumerate(left_tracks)
+            )
+        )
+        if unambiguous:
+            result[f.path] = Pairing(t, "high", [])
+        else:
+            result[f.path] = Pairing(t, "check", notes or ["Matched by title and length"])
         used_f.add(fi)
         used_t.add(ti)
 

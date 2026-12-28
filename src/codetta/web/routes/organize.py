@@ -382,6 +382,10 @@ def register(app, shared) -> None:
         lib_roots = [f["name"] for f in library.own_folders()]
         results = apply_moves(library.resolve, moves, library_roots=lib_roots)
         moved = [pair for r in results if r.ok for pair in r.moved]
+        if moved:
+            refresh_store = getattr(shared, "refresh_store", None)
+            if refresh_store is not None:
+                refresh_store.rename_catalog_paths(moved)
         ok = [r for r in results if r.ok]
         failed = [r for r in results if not r.ok]
         # Tagger scripts named the files from the tags as they leave them; now those tags go in the files

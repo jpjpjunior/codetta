@@ -691,6 +691,9 @@ def register(app, shared) -> None:
                          files=[b for _, b in pairs], changes=[{"key": "folder", "old": folder, "new": dest}],
                          errors=[{"path": r.src, "error": r.error or ""} for r in failed],
                          undo={"type": "moves", "moves": [list(p) for p in pairs]})
+            refresh_store = getattr(shared, "refresh_store", None)
+            if refresh_store is not None:
+                refresh_store.rename_catalog_paths(pairs)
         lib_index.mark_dirty([p for pair in pairs for p in pair])
         art_cache.clear()
         return {"path": dest, "moved": len(pairs), "failed": len(failed)}

@@ -224,6 +224,14 @@ async function openCare() {
       list, ignored) });
 }
 
+export function invalidateHealth() {
+  health.at = 0;
+  health.data = null;
+  updateHealthSlot(true);
+}
+
+let healthRefreshTimer = null;
+
 async function openHealth(view = "issues") {
   health.view = view;
   openDialog($("#health-dialog"));
@@ -232,6 +240,8 @@ async function openHealth(view = "issues") {
 }
 
 async function loadHealth() {
+  clearTimeout(healthRefreshTimer);
+  healthRefreshTimer = null;
   try {
     health.data = await api("GET", `/api/library-health?category=${encodeURIComponent(health.filter)}`);
   } catch (err) {
@@ -239,6 +249,11 @@ async function loadHealth() {
     return;
   }
   renderHealth();
+  if (health.data?.refreshing && $("#health-dialog")?.open) {
+    healthRefreshTimer = setTimeout(() => {
+      if ($("#health-dialog")?.open) loadHealth();
+    }, 1500);
+  }
 }
 
 function afterHealthChange(data) {

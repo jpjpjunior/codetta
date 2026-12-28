@@ -90,11 +90,14 @@ def register(app, shared) -> None:
         care_worker["current"] = folder
         known = {p: (v[2].get("tags") or {}) for p, v in lib_index.stored(paths).items()}
         first = lambda p, k: ((known.get(p) or {}).get(k) or [""])[0]
-        matched = all(first(p, "musicbrainz_albumid") for p in paths)
+        refresh_store = getattr(shared, "refresh_store", None)
+        catalog_matched = refresh_store.matched_catalog_paths() if refresh_store is not None else frozenset()
+        is_matched = lambda p: bool(first(p, "musicbrainz_albumid") or first(p, "musicbrainz album id") or p in catalog_matched)
+        matched = all(is_matched(p) for p in paths)
         online = connections.enabled("musicbrainz") or catalogs.available()
         albums = {first(p, "album").casefold() for p in paths}
         loose = len(paths) > 1 and (len(albums) > 1 or albums == {""})  # songs from different albums
-        ids = {first(p, "musicbrainz_albumid") for p in paths}
+        ids = {first(p, "musicbrainz_albumid") or first(p, "musicbrainz album id") for p in paths}
         status, note, title, tagged = care_mod.SKIPPED, "", "", paths if matched else []
         if not matched and not online:
             status, note = care_mod.REVIEW, "Turn on MusicBrainz (Settings → Connections) to match it"
@@ -102,7 +105,7 @@ def register(app, shared) -> None:
             # A folder of loose songs: each one is matched as a song, on its own.
             tagged = []
             for p in paths:
-                if first(p, "musicbrainz_albumid"):
+                if is_matched(p):
                     tagged.append(p)
                     continue
                 *_, ok = care_match([p])
@@ -113,10 +116,10 @@ def register(app, shared) -> None:
         elif not matched:
             status, note, title, ok = care_match(paths)
             tagged = paths if ok else []
-        elif len(albums) > 1 and online and len({first(p, "musicbrainz_albumid") for p in paths}) == 1:
+        elif len(albums) > 1 and online and len(ids) == 1 and next(iter(ids)):
             # Matched before, but the songs disagree on the album's name ("Rumours" and "Rumours
             # (2004 Remaster)"): write them again from that same release so they agree.
-            rid = first(paths[0], "musicbrainz_albumid")
+            rid = next(iter(ids))
             proposal = mb_preview(MBProposalIn(paths=paths, release=rid))
             files = [f for f in proposal["files"] if not f["error"]]
             if files and all(f["track"] and f["confidence"] == "high" for f in files):

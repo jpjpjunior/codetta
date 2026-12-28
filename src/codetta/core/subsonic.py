@@ -693,6 +693,7 @@ class CatalogCache:
         self._sig = None
         self._checked = 0.0
         self._building = False
+        self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._init_lock = threading.Lock()
 
@@ -715,13 +716,14 @@ class CatalogCache:
             self._catalog, self._sig, self._building = cat, sig, False
         return cat
 
-    def get(self) -> Catalog:
+    def get(self, fresh: bool = False, wait: float = 0.0) -> Catalog:
         interval = self.scan_every if (self.scanning is not None and self.scanning()) else self.every
         with self._lock:
             cat, now = self._catalog, time.monotonic()
-            due = cat is not None and not self._building and now - self._checked > interval
+            due = cat is not None and not self._building and (fresh or now - self._checked > interval)
             if due:
                 self._checked = now
+            thread = self._thread
         def missing(cat) -> bool:
             return cat is None or (not cat.songs and self.signature() != self._sig)
 
@@ -744,5 +746,11 @@ class CatalogCache:
             if sig != self._sig:
                 with self._lock:
                     self._building = True
-                threading.Thread(target=self._build, args=(sig,), name="music-apps-catalog", daemon=True).start()
+                    thread = threading.Thread(target=self._build, args=(sig,), name="music-apps-catalog", daemon=True)
+                    self._thread = thread
+                thread.start()
+        if wait > 0 and thread is not None and thread.is_alive():
+            thread.join(timeout=wait)
+            with self._lock:
+                cat = self._catalog or cat
         return cat
