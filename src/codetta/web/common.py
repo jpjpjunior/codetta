@@ -236,8 +236,8 @@ MANAGER_ROUTES = LISTENER_ROUTES | frozenset({
     ("POST", "/api/organize/apply"), ("GET", "/api/tagger-scripts"), ("POST", "/api/tagger-scripts/run"),
     ("GET", "/api/deleted"), ("POST", "/api/deleted/restore"), ("POST", "/api/deleted/erase"),
     # Library health, Auto-match, the Inbox and Soulseek requests
-    ("GET", "/api/library-health"), ("GET", "/api/library-health/summary"), ("POST", "/api/library-health/fix"),
-    ("POST", "/api/library-health/ignore"), ("POST", "/api/library-health/ignore-all"),
+    ("GET", "/api/library-health"), ("GET", "/api/library-health/summary"), ("GET", "/api/library-health/unmatched"),
+    ("POST", "/api/library-health/fix"), ("POST", "/api/library-health/ignore"), ("POST", "/api/library-health/ignore-all"),
     ("GET", "/api/library-care"), ("GET", "/api/library-care/preview"), ("POST", "/api/library-care/again"),
     ("POST", "/api/library-care/ignore"), ("POST", "/api/library-care/rerun"),
     ("GET", "/api/inbox"), ("POST", "/api/inbox/accept"), ("POST", "/api/inbox/accept-ready"), ("POST", "/api/inbox/dismiss"),

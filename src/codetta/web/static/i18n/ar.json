@@ -4052,6 +4052,15 @@
   "A library name can't be empty or contain / or \\.": "لا يمكن أن يكون اسم المكتبة فارغًا أو يحتوي على / أو \\.",
   "Too many libraries.": "مكتبات كثيرة جدًا.",
   "That library name is too long.": "اسم المكتبة هذا طويل جدًا.",
-  "“{name}” isn't one of your libraries.": "«{name}» ليست إحدى مكتباتك."
+  "“{name}” isn't one of your libraries.": "«{name}» ليست إحدى مكتباتك.",
+  "Match unmatched": "مطابقة غير المطابقة",
+  "Every writable album is already matched.": "كل الألبومات القابلة للكتابة مطابقة بالفعل.",
+  "1 album isn't matched on MusicBrainz yet.": "ألبوم واحد لم يُطابق على MusicBrainz بعد.",
+  "{x} aren't matched on MusicBrainz yet.": "{x} لم تُطابق على MusicBrainz بعد.",
+  "Album {n} of {total}": "الألبوم {n} من {total}",
+  "Stop queue": "إيقاف القائمة",
+  "Queue finished.": "اكتملت القائمة.",
+  "Finished queue: matched {matched}.": "اكتملت القائمة: تمت مطابقة {matched}.",
+  "Finished queue: matched {matched}, skipped {skipped}.": "اكتملت القائمة: تمت مطابقة {matched}، وتخطي {skipped}."
  }
 }
