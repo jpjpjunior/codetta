@@ -400,3 +400,34 @@ def test_health_skips_folder_image_scan_when_embedded_art_is_sufficient():
     ]
     run(tracks, has_folder_image=has_img)
     assert scanned == ["A/None", "A/Small"]
+
+
+def test_duplicate_album_comparator_metadata():
+    hi = []
+    for i in range(1, 5):
+        p, d = tr(f"HiRes/Alb/0{i}.flac", art={"hash": "h", "width": 1400, "height": 1400}, fmt="flac",
+                  duration=210.4, title=f"T{i}", artist="A", albumartist="A",
+                  album="Alb", tracknumber=str(i), date="1997", replaygain_album_gain="-7.4 dB",
+                  musicbrainz_albumid="rel-1", genre="Rock")
+        hi.append((p, {**d, "bits": 24, "sample_rate": 96000}))
+    mp3 = [
+        tr(f"Lossy/Alb/0{i}.mp3", art=None, fmt="mp3", bitrate=320_000, duration=200.0,
+           title=f"T{i}", artist="A", albumartist="A", album="Alb", tracknumber=str(i), date="2005")
+        for i in range(1, 4)
+    ]
+    data = run(hi + mp3, has_folder_image=lambda f: f == "Lossy/Alb")
+    issue = next(i for i in data["issues"] if i["check"] == "duplicate_album")
+    (choices,) = issue["choices"]
+    best, other = choices
+    assert best["path"] == "HiRes/Alb" and best["best"] is True
+    assert best["tier"] == "hires" and "24-bit" in best["quality"] and "96 kHz" in best["quality"]
+    assert best["mixed"] is False and best["songs"] == 4 and best["duration"] == 842
+    assert best["year"] == "1997" and best["album_gain"] == "-7.4 dB" and best["gain_mixed"] is False
+    assert best["matched"] is True and best["cover"] is True and best["cover_px"] == "1400×1400" and best["cover_dim"] == 1400
+    assert best["ntags"] > other["ntags"]
+
+    assert other["path"] == "Lossy/Alb" and other["best"] is False
+    assert other["tier"] == "lossy" and other["songs"] == 3 and other["duration"] == 600
+    assert other["year"] == "2005" and other["album_gain"] == "" and other["matched"] is False
+    assert other["cover"] is True and other["cover_px"] == "" and other["cover_dim"] == 0
+

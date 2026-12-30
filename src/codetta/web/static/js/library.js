@@ -264,9 +264,110 @@ function afterHealthChange(data) {
   renderHealth();
 }
 
+function fmtLength(sec) {
+  if (!sec) return "";
+  const t = Math.round(sec);
+  const hr = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return hr ? `${hr}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+}
+
+const TIER_RANK = { hires: 3, lossless: 2, lossy: 1 };
+const TIER_LABEL = { hires: "Hi-Res", lossless: "Lossless", lossy: "Lossy" };
+
+/** Side-by-side audiophile comparison table for duplicate albums across folders. */
+function albumComparator(group) {
+  const radios = [];
+  const colCells = group.map(() => []);
+  const syncSelected = () => {
+    radios.forEach((r, idx) => {
+      for (const cell of colCells[idx]) cell.classList.toggle("is-picked", r.checked);
+    });
+  };
+  const pickCol = (idx) => {
+    radios[idx].checked = true;
+    syncSelected();
+  };
+  const winners = (scores) => {
+    const best = Math.max(...scores);
+    const worst = Math.min(...scores);
+    return best > worst ? scores.map((v) => v === best) : scores.map(() => false);
+  };
+
+  const heads = group.map((c, idx) => {
+    const input = h("input", { type: "radio", name: "keep-0", value: c.path, checked: c.best });
+    input.addEventListener("change", syncSelected);
+    radios.push(input);
+    const th = h("th", { scope: "col", class: `keep-col${c.best ? " is-picked" : ""}` },
+      h("label", { class: "keep-col-head" },
+        h("span", { class: "keep-col-top" },
+          input,
+          c.best ? h("span", { class: "keep-best" }, "Best") : null),
+        h("span", { class: "keep-col-path", dir: "auto", title: c.path }, c.path)));
+    colCells[idx].push(th);
+    return th;
+  });
+
+  const makeRow = (label, cells, wins = []) => {
+    const tds = cells.map((content, idx) => {
+      const td = h("td", {
+        class: `keep-cell${group[idx].best ? " is-picked" : ""}${wins[idx] ? " keep-win" : ""}`,
+        onclick: () => pickCol(idx),
+      }, content);
+      colCells[idx].push(td);
+      return td;
+    });
+    return h("tr", {}, h("th", { scope: "row", class: "keep-row-label" }, label), ...tds);
+  };
+
+  const audioWins = winners(group.map((c) => (TIER_RANK[c.tier] || 0) * 10 - (c.mixed ? 1 : 0)));
+  const trackWins = winners(group.map((c) => c.songs || 0));
+  const gainWins = winners(group.map((c) => (c.album_gain ? (c.gain_mixed ? 1 : 2) : 0)));
+  const coverWins = winners(group.map((c) => (c.cover_dim ? c.cover_dim : c.cover ? 1 : 0)));
+  const matchWins = winners(group.map((c) => (c.matched ? 1 : 0)));
+  const tagWins = winners(group.map((c) => c.ntags || 0));
+
+  const rows = [
+    makeRow("Audio", group.map((c) => h("div", { class: "keep-audio" },
+      c.tier ? h("span", { class: `keep-tier tier-${c.tier}` }, TIER_LABEL[c.tier] || c.tier) : null,
+      h("span", { class: "keep-spec" }, c.quality || "—"),
+      c.mixed ? h("span", { class: "keep-note" }, "mixed") : null)), audioWins),
+    makeRow("Tracks", group.map((c) => {
+      const len = fmtLength(c.duration);
+      return h("span", { class: "keep-spec" }, len ? `${plural(c.songs, "song")} · ${len}` : plural(c.songs, "song"));
+    }), trackWins),
+  ];
+  if (group.some((c) => c.year)) {
+    rows.push(makeRow("Year", group.map((c) => h("span", { class: "keep-spec" }, c.year || "—"))));
+  }
+  rows.push(
+    makeRow("ReplayGain", group.map((c) => (c.album_gain
+      ? h("span", { class: "keep-spec" }, c.album_gain, c.gain_mixed ? [" ", h("span", { class: "keep-note" }, "mixed")] : null)
+      : h("span", { class: "keep-dim" }, "None"))), gainWins),
+    makeRow("Cover", group.map((c) => (c.cover_px
+      ? h("span", { class: "keep-spec" }, c.cover_px)
+      : c.cover ? h("span", { class: "keep-spec" }, "Folder image")
+        : h("span", { class: "keep-dim" }, "None"))), coverWins),
+    makeRow("Matched", group.map((c) => (c.matched
+      ? h("span", { class: "keep-spec" }, "Yes")
+      : h("span", { class: "keep-dim" }, "No"))), matchWins),
+    makeRow("Tags", group.map((c) => h("span", { class: "keep-spec" }, plural(c.ntags || 0, "tag"))), tagWins),
+  );
+
+  return h("div", { class: "keep-picker keep-compare" },
+    h("fieldset", { class: "keep-group" },
+      h("legend", { class: "visually-hidden" }, "Which album to keep"),
+      h("div", { class: "keep-compare-wrap" },
+        h("table", { class: "keep-table" },
+          h("thead", {}, h("tr", {}, h("th", { class: "keep-corner", "aria-hidden": "true" }), ...heads)),
+          h("tbody", {}, ...rows)))));
+}
+
 /** Duplicates: one radio group per song (or album), Codetta's pick ticked, the rest go to Recently deleted. */
 function copyPicker(issue) {
   const album = issue.check === "duplicate_album";
+  if (album && issue.choices.length === 1 && issue.choices[0].length >= 2) {
+    return albumComparator(issue.choices[0]);
+  }
   const groups = issue.choices.map((group, g) => h("fieldset", { class: "keep-group" },
     issue.choices.length > 1 ? h("legend", { class: "field-label" }, tr("Song {n}", { n: g + 1 })) : h("legend", { class: "visually-hidden" }, album ? "Which album to keep" : "Which copy to keep"),
     group.map((c) => h("label", { class: "keep-choice" },
