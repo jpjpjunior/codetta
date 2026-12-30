@@ -431,3 +431,45 @@ def test_duplicate_album_comparator_metadata():
     assert other["year"] == "2005" and other["album_gain"] == "" and other["matched"] is False
     assert other["cover"] is True and other["cover_px"] == "" and other["cover_dim"] == 0
 
+
+def test_unmatched_albums_endpoint_and_immediate_sync(tmp_path):
+    music = tmp_path / "music"
+    engine = MetadataEngine()
+    for artist, alb, mbid in (("Alpha", "First", None), ("Beta", "Second", None), ("Gamma", "Matched", "rel-99")):
+        folder = music / artist / alb
+        folder.mkdir(parents=True)
+        for i in (1, 2):
+            p = folder / f"0{i} Song.flac"
+            shutil.copy2(FIXTURES_DIR / "sample.flac", p)
+            tags = {"title": f"Song {i}", "artist": artist, "albumartist": artist, "album": alb, "tracknumber": str(i)}
+            if mbid:
+                tags["musicbrainz_albumid"] = mbid
+            engine.update_tags(p, tags)
+
+    with TestClient(create_app(Settings(music_dir=music, config_dir=tmp_path / "config", auth=False))) as c:
+        end = time.time() + 10
+        while c.get("/api/library-health/summary").json()["indexing"]:
+            assert time.time() < end
+            time.sleep(0.05)
+
+        res = c.get("/api/library-health/unmatched").json()
+        assert res["total"] == 2
+        assert [a["folder"] for a in res["albums"]] == ["Alpha/First", "Beta/Second"]
+        assert res["albums"][0] == {"folder": "Alpha/First", "album": "First", "artist": "Alpha", "tracks": 2}
+
+        # Pagination works cleanly.
+        page = c.get("/api/library-health/unmatched", params={"offset": 1, "limit": 1}).json()
+        assert page["total"] == 2 and [a["folder"] for a in page["albums"]] == ["Beta/Second"]
+
+        # Once an album gets a MusicBrainz release ID, it drops out of the queue immediately.
+        c.patch("/api/tracks", json={
+            "paths": ["Alpha/First/01 Song.flac", "Alpha/First/02 Song.flac"],
+            "changes": {"musicbrainz_albumid": "rel-1"},
+        })
+        after = c.get("/api/library-health/unmatched").json()
+        assert after["total"] == 1 and [a["folder"] for a in after["albums"]] == ["Beta/Second"]
+
+        # Disabled Library Health returns an empty queue without scanning.
+        c.put("/api/library-health/settings", json={"enabled": False})
+        assert c.get("/api/library-health/unmatched").json() == {"total": 0, "offset": 0, "albums": []}
+

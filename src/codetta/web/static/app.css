@@ -1721,6 +1721,17 @@ dialog.sheet.wide { width: min(760px, calc(100vw - 32px)); }
 /* A link inside a sentence: the line stays one line tall, the tappable area still reaches 44px. */
 .mb-tidy .link-btn { position: relative; font-size: inherit; min-height: 0; padding: 0; }
 .mb-tidy .link-btn::before { content: ""; position: absolute; inset: -13px -6px; }
+/* Bulk match queue strip at the top of the MusicBrainz sheet. */
+.mb-queue-bar { margin: -2px 0 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px;
+  background: color-mix(in oklab, var(--accent) 6%, transparent); display: flex; flex-direction: column; gap: 8px; }
+.mb-queue-row { display: flex; align-items: center; gap: 10px; }
+.mb-queue-info { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
+.mb-queue-step { font-size: 12px; font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; }
+.mb-queue-folder { font-size: 13px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mb-queue-track { height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.mb-queue-fill { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .2s ease; }
+.health-match-queue { font-size: inherit; min-height: 0; padding: 0; margin-inline-start: 6px; font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .mb-queue-fill { transition: none; } }
 .mb-search, .mb-link { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px; align-items: end; }
 .mb-link { grid-template-columns: minmax(0, 1fr) auto; margin-bottom: 14px; }
 .mb-search .field, .mb-link .field { margin: 0 0 10px; }

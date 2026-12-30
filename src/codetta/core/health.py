@@ -660,8 +660,23 @@ def _folder_entry(album: Album, has_folder_image: Callable[[str], bool],
         light = Album(album.folder, [(p, {"tags": {k: t["tags"].get(k, "") for k in ("album", "albumartist", "artist")}})
                                      for p, t in album.tracks[:3]])
         light.summary = album_summary(album, album_has_image, matched_paths)
+    unmatched_meta = None
+    if unmatched:
+        unmatched_meta = {
+            "folder": album.folder,
+            "album": album.common("album") or album.folder.rsplit("/", 1)[-1] or "Library",
+            "artist": album.common("albumartist") or album.common("artist"),
+            "tracks": len(album.tracks),
+        }
     return {"issues": issues, "tracks": len(album.tracks), "is_album": is_album,
-            "unmatched": unmatched, "dup_key": dup_key, "light": light}
+            "unmatched": unmatched, "unmatched_meta": unmatched_meta, "dup_key": dup_key, "light": light}
+
+
+def unmatched_albums(state: HealthState) -> list[dict]:
+    """Unmatched album folders in alphabetical order, for the Library health bulk match queue."""
+    items = [e["unmatched_meta"] for e in state.by_folder.values() if e.get("unmatched_meta")]
+    items.sort(key=lambda x: x["folder"].casefold())
+    return items
 
 
 def build_state(tracks: Iterable[tuple[str, dict]], has_folder_image: Callable[[str], bool],

@@ -12,7 +12,7 @@ import { folderCovers } from "./tools.js";
 import { confirmDiscard } from "./editor.js";
 import { refreshActivity } from "./activity.js";
 import { connectionOn } from "./setup.js";
-import { openMusicBrainzFor } from "./musicbrainz.js";
+import { openMusicBrainzFor, openMusicBrainzQueue } from "./musicbrainz.js";
 import { skReady } from "./inbox.js";
 import { openSettings } from "./settings.js";
 
@@ -590,14 +590,34 @@ function renderHealth() {
         } else renderHealth();
       } catch (err) { toast(err.message, "error"); b.disabled = false; b.textContent = "Show more"; }
     } }, `Show more (${(d.shown_total - shown.length).toLocaleString()} left)`) : null;
+  const startUnmatchedQueue = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api("GET", "/api/library-health/unmatched?limit=500");
+      if (!res.albums?.length) {
+        toast("Every writable album is already matched.");
+        loadHealth();
+        return;
+      }
+      closeDialog($("#health-dialog"));
+      openMusicBrainzQueue(res.albums, { onDone: () => { health.at = 0; updateHealthSlot(true); } });
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  };
   setKids(body,
     h("p", { class: "mb-lead" },
       d.indexing ? "Codetta is still reading your library, so this list may grow. " : "",
       d.count ? `${plural(d.count, "thing")} to look at across ${plural(d.albums, "album")}.`
         : `Nothing to fix across ${plural(d.albums, "album")}. Your library looks healthy.`,
       d.unmatched ? " " : "",
-      d.unmatched ? h("span", {}, d.unmatched === 1 ? "1 album isn't matched on MusicBrainz yet (Match on MusicBrainz on an album does it)."
-        : `${plural(d.unmatched, "album")} aren't matched on MusicBrainz yet (Match on MusicBrainz on an album does it).`) : ""),
+      d.unmatched ? h("span", {},
+        d.unmatched === 1 ? "1 album isn't matched on MusicBrainz yet."
+          : `${plural(d.unmatched, "album")} aren't matched on MusicBrainz yet.`,
+        !isListener() ? h("button", { class: "link-btn health-match-queue", type: "button", onclick: startUnmatchedQueue }, "Match unmatched") : null) : ""),
     d.count ? h("div", { class: "health-chips", role: "group", "aria-label": "Show" },
       chip("all", "All", d.count),
       d.categories.filter((c) => c.count).map((c) => chip(c.id, c.label, c.count))) : null,

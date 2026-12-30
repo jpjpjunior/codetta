@@ -29,6 +29,7 @@ from codetta.core.tagmap import FIELDS
 from codetta.core.health import (
     build_state as health_build_state,
     materialize as health_materialize,
+    unmatched_albums as health_unmatched_albums,
     update_folders as health_update_folders,
 )
 from codetta.core.health import BY_ID as HEALTH_BY_ID
@@ -265,6 +266,22 @@ def register(app, shared) -> None:
             return {"enabled": False, "count": 0, "indexing": False}
         _, shown, _ = health_visible(wait=0.5)
         return {"enabled": True, "count": len(shown), "indexing": not lib_index.status().ready}
+
+    @app.get("/api/library-health/unmatched")
+    def get_health_unmatched(offset: int = Query(0, ge=0, le=1_000_000),
+                             limit: int = Query(500, ge=1, le=2000)) -> dict:
+        """Writable album folders not yet matched on MusicBrainz (or another catalog), for the bulk match queue."""
+        require_library()
+        if not health_store.enabled:
+            return {"total": 0, "offset": offset, "albums": []}
+        health_data(wait=1.5)
+        with health_lock:
+            state = health_cache["state"]
+        if state is None:
+            return {"total": 0, "offset": offset, "albums": []}
+        ro = readonly_libraries()
+        albums = [a for a in health_unmatched_albums(state) if a["folder"] and not in_readonly(a["folder"], ro)]
+        return {"total": len(albums), "offset": offset, "albums": albums[offset:offset + limit]}
 
     @app.put("/api/library-health/settings")
     def put_health_settings(body: HealthSettingsIn) -> dict:

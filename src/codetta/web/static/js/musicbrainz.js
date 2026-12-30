@@ -4,6 +4,7 @@
 import { $, closeDialog, fitCover, h, icon, openDialog, sentences, setKids } from "./dom.js";
 import { api } from "./api.js";
 import { fmtDuration, isListener, isSpecialPath, plural, relativeToFolder, state, toast, isPerson } from "./state.js";
+import { t as tr } from "./i18n.js";
 import { folderCache, isSearch, loadFolder, navigate } from "./browse.js";
 import { folderCovers } from "./tools.js";
 import { confirmDiscard, folderTrackPaths } from "./editor.js";
@@ -39,9 +40,24 @@ const mb = {
   stopped: false, // the person pressed Stop
 };
 
+const mbQueue = {
+  active: false,
+  items: [], // [{ folder, album, artist, tracks }, ...]
+  index: 0,
+  matched: 0,
+  skipped: 0,
+  cache: new Map(), // folder -> Promise<{ res?: object, error?: string }>
+  tickets: new Map(), // folder -> ticket for /api/musicbrainz/stop
+  onDone: null,
+};
+
+function makeTicket() {
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /** Ask the server, in a way mbStop() can end. */
 async function mbAsk(url, body) {
-  const ticket = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const ticket = makeTicket();
   mb.asking.add(ticket);
   try { return await api("POST", url, { ...body, ticket }); } finally { mb.asking.delete(ticket); }
 }
@@ -55,6 +71,121 @@ function mbStop() {
   if (!mb.asking.size) return;
   api("POST", "/api/musicbrainz/stop", { tickets: [...mb.asking].slice(-20) }).catch(() => {}); // it ends by itself then
   mb.asking.clear();
+}
+
+/** End any active bulk match queue and cancel its background prefetch requests. */
+function stopQueue(notify = false) {
+  if (mbQueue.tickets.size) {
+    api("POST", "/api/musicbrainz/stop", { tickets: [...mbQueue.tickets.values()].slice(-20) }).catch(() => {});
+    mbQueue.tickets.clear();
+  }
+  mbQueue.cache.clear();
+  const wasActive = mbQueue.active;
+  const matched = mbQueue.matched;
+  const skipped = mbQueue.skipped;
+  const onDone = mbQueue.onDone;
+  Object.assign(mbQueue, { active: false, items: [], index: 0, matched: 0, skipped: 0, onDone: null });
+  if (notify && wasActive) {
+    onDone?.({ matched, skipped });
+    if (matched) loadFolder(state.path, { keepScroll: true }).catch(() => {});
+  }
+}
+
+function onMbDialogClose() {
+  mbStop();
+  stopQueue(true);
+}
+
+/** Quietly prefetch search candidates for the next album in the queue while the user reviews this one. */
+function prefetchQueueNext(idx) {
+  if (!mbQueue.active || idx >= mbQueue.items.length) return;
+  const folder = mbQueue.items[idx].folder;
+  if (!folder || mbQueue.cache.has(folder)) return;
+  const ticket = makeTicket();
+  mbQueue.tickets.set(folder, ticket);
+  const promise = api("POST", "/api/musicbrainz/search", { folder, source: "auto", ticket })
+    .then((res) => ({ res }), (err) => ({ error: err.message }))
+    .finally(() => mbQueue.tickets.delete(folder));
+  mbQueue.cache.set(folder, promise);
+}
+
+function queueBar() {
+  if (!mbQueue.active) return null;
+  const item = mbQueue.items[mbQueue.index];
+  const total = mbQueue.items.length;
+  const pct = Math.round(((mbQueue.index + 1) / total) * 100);
+  return h("div", { class: "mb-queue-bar" },
+    h("div", { class: "mb-queue-row" },
+      h("div", { class: "mb-queue-info" },
+        h("span", { class: "mb-queue-step" }, tr("Album {n} of {total}", { n: mbQueue.index + 1, total })),
+        h("span", { class: "mb-queue-folder", dir: "auto", title: item.folder }, item.folder)),
+      h("button", { class: "btn small", type: "button", onclick: skipQueueItem }, "Skip")),
+    h("div", { class: "mb-queue-track", role: "progressbar", "aria-valuenow": String(mbQueue.index + 1),
+      "aria-valuemin": "1", "aria-valuemax": String(total) },
+      h("span", { class: "mb-queue-fill", style: `width:${pct}%` })));
+}
+
+function skipQueueItem() {
+  if (!mbQueue.active) return;
+  mbStop();
+  mbQueue.skipped++;
+  loadQueueItem(mbQueue.index + 1);
+}
+
+/** Open the match sheet in bulk queue mode to step through unmatched albums with background prefetching. */
+export function openMusicBrainzQueue(items, { onDone = null } = {}) {
+  if (!items?.length) return;
+  mbStop();
+  stopQueue(false);
+  Object.assign(mbQueue, { active: true, items: items.slice(), index: 0, matched: 0, skipped: 0, onDone });
+  loadQueueItem(0);
+}
+
+async function loadQueueItem(idx) {
+  if (!mbQueue.active) return;
+  if (idx >= mbQueue.items.length) {
+    const { matched, skipped } = mbQueue;
+    const msg = matched && skipped
+      ? tr("Finished queue: matched {matched}, skipped {skipped}.", { matched: plural(matched, "album"), skipped })
+      : matched ? tr("Finished queue: matched {matched}.", { matched: plural(matched, "album") })
+        : "Queue finished.";
+    toast(msg, matched ? "success" : "info");
+    closeDialog($("#mb-dialog"));
+    return;
+  }
+  mbStop();
+  mbQueue.index = idx;
+  const item = mbQueue.items[idx];
+  const dialog = $("#mb-dialog");
+  dialog.addEventListener("close", onMbDialogClose);
+  if (mb.offClose) { dialog.removeEventListener("close", mb.offClose); mb.offClose = null; }
+  Object.assign(mb, {
+    stopped: false, target: { body: { folder: item.folder }, label: `“${item.album}”` }, source: "auto",
+    query: { album: "", artist: "", link: "" }, results: null, error: null, release: null, proposal: null,
+    pairs: {}, fields: null, mode: "overwrite", cover: "missing", openGroups: new Set(), openFiles: new Set(),
+    recordings: {}, sound: null, onWritten: null, refresh: false, replaceHand: false, genres: false, showEditions: false,
+  });
+  $("#mb-title").textContent = connectionOn("musicbrainz") ? "Match on MusicBrainz" : "Match album";
+  if (!dialog.open) openDialog(dialog);
+  const prefetched = mbQueue.cache.get(item.folder);
+  if (prefetched) {
+    mbQueue.cache.delete(item.folder);
+    const token = ++mb.token;
+    mb.busy = true;
+    renderMbSearch();
+    const out = await prefetched;
+    if (token !== mb.token) return;
+    if (out.error) mb.error = out.error;
+    else {
+      mb.results = out.res;
+      Object.assign(mb.query, { album: out.res.query.album, artist: out.res.query.artist });
+    }
+    mb.busy = false;
+    renderMbSearch();
+    prefetchQueueNext(idx + 1);
+  } else {
+    mbSearch({});
+  }
 }
 
 function mbStopPressed() {
@@ -83,7 +214,8 @@ const sourceName = () => (mb.source === "auto" && !connectionOn("musicbrainz") ?
  *  ``refresh``: the files' own release fetched again, showing only what changed on MusicBrainz since. */
 export function openMusicBrainzFor(target, { release = null, recordings = {}, onWritten = null, onClose = null, source = "auto", refresh = false, genres = false } = {}) {
   mbStop();
-  $("#mb-dialog").addEventListener("close", mbStop); // the same listener is only ever added once
+  stopQueue(false);
+  $("#mb-dialog").addEventListener("close", onMbDialogClose); // the same listener is only ever added once
   Object.assign(mb, {
     stopped: false, target, source, query: { album: "", artist: "", link: "" }, results: null, error: null,
     release: null, proposal: null, pairs: {}, fields: null, mode: "overwrite", cover: refresh ? "none" : "missing",
@@ -122,6 +254,7 @@ async function mbSearch(extra) {
     if (token !== mb.token) return;
     mb.results = res;
     if (!extra.release && typed === JSON.stringify(mb.query)) Object.assign(mb.query, { album: res.query.album, artist: res.query.artist });
+    if (mbQueue.active) prefetchQueueNext(mbQueue.index + 1);
     // A pasted link names exactly one release: go straight to the review.
     if (extra.release && res.candidates.length === 1) { mbPick(res.candidates[0].id); return; }
   } catch (err) {
@@ -279,8 +412,9 @@ function renderMbSearch() {
     h("button", { class: "btn", type: "button", disabled: mb.busy === "sound", "aria-busy": String(mb.busy === "sound"), onclick: mbIdentify },
       mb.busy === "sound" ? "Listening…" : sound ? "Listen again" : "Listen")) : null;
   setKids(body,
+    queueBar(),
     h("p", { class: "mb-lead" }, `Find the release for ${mb.target.label}. Pick the exact edition (year, country, format), then review every change before it's written.`),
-    isPerson() ? null : h("p", { class: "hint mb-tidy" }, "Lots to match? ",
+    isPerson() || mbQueue.active ? null : h("p", { class: "hint mb-tidy" }, "Lots to match? ",
       h("button", { class: "link-btn", type: "button", onclick: () => openSettings("library", "set-care") }, "Auto-match"),
       " can work through your whole library by itself."),
     soundBox,
@@ -297,7 +431,8 @@ function renderMbSearch() {
   setKids($("#mb-foot"),
     h("span", { class: "mb-credit" }, "Data from ", h("a", { href: credit[1], target: "_blank", rel: "noopener noreferrer" }, credit[0])),
     h("span", { class: "spacer" }),
-    h("button", { class: "btn", type: "button", "data-close": true }, "Cancel"));
+    mbQueue.active ? h("button", { class: "btn", type: "button", onclick: skipQueueItem }, "Skip") : null,
+    h("button", { class: "btn", type: "button", "data-close": true }, mbQueue.active ? "Stop queue" : "Cancel"));
 }
 
 // ---- Editions: every edition of the album, to switch between ------------------------------------
@@ -440,9 +575,9 @@ function renderMbReview() {
   const p = mb.proposal;
   const back = mb.refresh ? null : h("button", { class: "btn", type: "button", onclick: () => { mbStop(); mb.release = null; renderMbSearch(); } }, "Back");
   if (!p) {
-    setKids(body, mb.error ? h("div", { class: "error-box" }, mb.error)
+    setKids(body, queueBar(), mb.error ? h("div", { class: "error-box" }, mb.error)
       : h("p", { class: "loading" }, mb.refresh ? "Asking MusicBrainz what's new…" : "Reading the release from MusicBrainz…"));
-    setKids($("#mb-foot"), h("button", { class: "btn quiet", type: "button", "data-close": true }, "Cancel"), h("span", { class: "spacer" }), back);
+    setKids($("#mb-foot"), h("button", { class: "btn quiet", type: "button", "data-close": true }, mbQueue.active ? "Stop queue" : "Cancel"), h("span", { class: "spacer" }), back);
     return;
   }
   const scroll = body.scrollTop;
@@ -544,6 +679,7 @@ function renderMbReview() {
   if (spare) summary.push(spare === 1 ? "1 song on this release has no file here." : `${plural(spare, "song")} on this release have no file here.`);
 
   setKids(body,
+    queueBar(),
     h("div", { class: "mb-release" },
       mbThumb(r.id, 250, ownCover(p)),
       h("div", { class: "mb-release-main" },
@@ -577,7 +713,7 @@ function renderMbReview() {
   // Back sits beside the main button (the two you choose between here); Cancel keeps away from both.
   const filing = canFile() && fileAfter();
   setKids($("#mb-foot"),
-    h("button", { class: "btn quiet", type: "button", "data-close": true }, "Cancel"),
+    h("button", { class: "btn quiet", type: "button", "data-close": true }, mbQueue.active ? "Stop queue" : "Cancel"),
     h("span", { class: "spacer" }),
     back,
     h("button", { class: "btn primary", type: "button", id: "mb-go", disabled: mb.busy || !changing.length, onclick: mbApply },
@@ -589,7 +725,7 @@ function renderMbReview() {
 // "Organize after writing": one step instead of Write, then Organize. Remembered in this browser.
 const fileAfter = () => { try { return localStorage.getItem("codetta-mb-organize") === "1"; } catch { return false; } };
 /** Only for music in the library itself, matched by hand (the inbox files its albums its own way). */
-const canFile = () => !mb.refresh && !mb.onWritten && !isSpecialPath(state.path) && !isListener();
+const canFile = () => !mb.refresh && !mb.onWritten && !isSpecialPath(mb.target?.body?.folder || state.path) && !isListener();
 
 function fileChoice() {
   const box = h("input", { type: "checkbox", role: "switch", checked: fileAfter() });
@@ -637,17 +773,24 @@ async function mbApply() {
   go.textContent = "Writing…";
   try {
     const res = await api("POST", "/api/musicbrainz/apply", mbBody());
-    closeDialog($("#mb-dialog"));
+    const inQueue = mbQueue.active;
+    if (!inQueue) closeDialog($("#mb-dialog"));
     const failed = res.results.filter((r) => !r.ok);
     if (failed.length) toast(`Tagged ${plural(res.updated, "song")}; ${failed.length} failed: ${failed[0].error}`, "error");
     else toast(mb.refresh ? `Updated ${plural(res.updated, "song")} from MusicBrainz. Undo is in Activity.`
       : `Tagged ${plural(res.updated, "song")} from MusicBrainz. Undo is in Activity.`, "success");
     if (res.cover_error) toast(`Cover art wasn't added: ${res.cover_error}`, "error");
     const filed = !failed.length && canFile() && fileAfter() ? await fileWritten() : null;
-    if (mb.onWritten) { const done = mb.onWritten; mb.onWritten = null; done(mb.release); }
-    else invalidateHealth();
     refreshActivity();
     folderCache.clear(); folderCovers.clear();
+    if (inQueue) {
+      if (!failed.length) mbQueue.matched++;
+      invalidateHealth();
+      loadQueueItem(mbQueue.index + 1);
+      return;
+    }
+    if (mb.onWritten) { const done = mb.onWritten; mb.onWritten = null; done(mb.release); }
+    else invalidateHealth();
     try {
       if (filed) await api("GET", `/api/browse?path=${encodeURIComponent(state.path)}`); // is this folder still here?
       await loadFolder(state.path, { keepScroll: true });

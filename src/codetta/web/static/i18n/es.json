@@ -4180,10 +4180,18 @@
   "Audio": "Audio",
   "Hi-Res": "Alta resolución",
   "Lossless": "Sin pérdida",
-  "Lossy": "Con pérdida",
   "Folder image": "Imagen de la carpeta",
   "Yes": "Sí",
   "No": "No",
-  "mixed": "mezclado"
+  "mixed": "mezclado",
+  "Match unmatched": "Identificar pendientes",
+  "Every writable album is already matched.": "Todos los álbumes editables ya están identificados.",
+  "1 album isn't matched on MusicBrainz yet.": "1 álbum aún no está identificado en MusicBrainz.",
+  "{x} aren't matched on MusicBrainz yet.": "{x} aún no están identificados en MusicBrainz.",
+  "Album {n} of {total}": "Álbum {n} de {total}",
+  "Stop queue": "Detener cola",
+  "Queue finished.": "Cola terminada.",
+  "Finished queue: matched {matched}.": "Cola terminada: {matched} identificados.",
+  "Finished queue: matched {matched}, skipped {skipped}.": "Cola terminada: {matched} identificados, {skipped} omitidos."
  }
 }
