@@ -1069,14 +1069,16 @@ def register(app, shared) -> None:
                 results = [r for r in map(write, files) if r is not None]
         parts = [p for p in ({"type": "tags", "files": tag_undo}, {"type": "art", "files": art_undo}) if p["files"]]
         undo = parts[0] if len(parts) == 1 else {"type": "multi", "parts": parts} if parts else None
-        if results:
-            _log_musicbrainz(activity, summary, proposal["files"], results, bool(art_undo), undo, body.refresh)
         failed_paths = {r["path"] for r in results if not r["ok"]}
         paired_ok = [f["path"] for f in proposal["files"]
                      if f.get("track") and not f.get("error") and f["path"] not in failed_paths]
+        catalog = ({"release": summary["id"], "source": summary["source"]}
+                   if summary.get("source") and summary.get("source") != "musicbrainz" and paired_ok else None)
+        if results:
+            _log_musicbrainz(activity, summary, proposal["files"], results, bool(art_undo), undo, body.refresh, catalog=catalog)
         if summary.get("source") == "musicbrainz" and (not results or any(r["ok"] for r in results)):
             refresh_store.remember(summary["id"], release_fingerprint(release))  # what "since" means next time
-        elif summary.get("source") and summary.get("source") != "musicbrainz" and paired_ok:
+        elif catalog:
             refresh_store.record_catalog_match(paired_ok, summary["id"], summary["source"])
         # Every file that changed, including one whose tags saved but cover didn't.
         changed_paths = {r["path"] for r in results if r["ok"]} | set(tag_undo) | set(art_undo)

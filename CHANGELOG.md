@@ -2,6 +2,16 @@
 
 All notable changes to Codetta. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.25.6 (2026-12-29)
+
+- **Arabic.** Codetta's page can now be read in Arabic, right to left, picked in **Settings → General → Language** or by following the browser's language.
+
+- **Send scrobbles to your own ListenBrainz-API server.** Running a proxy like Koito? The ListenBrainz settings box now has a **Server address** (the owner sets it once for everyone), or set `CODETTA_LISTENBRAINZ_URL`. The `/1` API path is added for you. History import and Popular songs still ask ListenBrainz itself. ([#76](https://github.com/gavndev/codetta/issues/76))
+
+- **A naming pattern for each library.** Settings → Library → File and folder names can give each mounted or linked library a pattern of its own (or leave it on the main one); Organize, Auto-match and the inbox use it for files inside that library. Asked for by xInsertx ([#77](https://github.com/gavndev/codetta/issues/77)).
+
+- **Smarter album matching.** Files with a barcode, catalogue number or ISRC are looked up by it, editions of the release group are compared by date, disc count and track lengths, and the Inbox and Auto-match check close runner-ups by their tracklist fit. Matched albums (Deezer, iTunes and Discogs ones too) show as matched in Library health straight away, and Library health updates changed albums in the background instead of re-checking the whole library. Thanks to [jpjpjunior](https://github.com/jpjpjunior) ([#74](https://github.com/gavndev/codetta/pull/74)).
+
 ## 0.25.5 (2026-12-27)
 
 - **Covers for your playlists.** Open a playlist and tap its cover to choose a photo or one of its songs' covers. If you save playlists as files, a picture with the same name beside one is used too, as Navidrome does: `Rock.jpeg` next to `Rock.m3u8`. Importing a playlist file brings the picture beside it. Your music apps show the same cover. (#72)

@@ -87,6 +87,7 @@ switch in the app, which is handy if you manage everything from your compose fil
 | `CODETTA_PUSH` | chosen in the app | `on`/`off`: **Phone notifications** through ntfy, Gotify or a webhook (set up in Settings → Notifications). Sends the title and text of the notifications you chose. |
 | `CODETTA_LISTENBRAINZ` | chosen in the app | `on`/`off`: **ListenBrainz** for Autoplay: artists people listen to together. Sends the MusicBrainz IDs of the artists on the playing song to labs.api.listenbrainz.org. No account needed. |
 | `CODETTA_LISTENBRAINZ_TOKEN` | set in the app | Your ListenBrainz user token, for scrobbling what you play (in Codetta and your music apps). Needs the ListenBrainz connection on. Saved tokens live in `listenbrainz.json` in the config folder, readable by Codetta only, and are never sent back to the browser. |
+| `CODETTA_LISTENBRAINZ_URL` | set in the app | Scrobble to a ListenBrainz-API server of your own (like [Koito](https://github.com/gabehf/Koito)) instead of api.listenbrainz.org, e.g. `http://koito:8080`. The `/1` API path is added for you. Locks the server address in the app. Only scrobbling goes there: history import and Popular songs still ask ListenBrainz. |
 | `CODETTA_LASTFM` | chosen in the app | `on`/`off`: **Last.fm** scrobbling. Sends what you play (title, artist, album and when) to ws.audioscrobbler.com, once a person has connected their Last.fm account. |
 | `CODETTA_LASTFM_API_KEY`, `CODETTA_LASTFM_SECRET` | set in the app | The Last.fm API key and shared secret (last.fm/api/accounts), for scrobbling to Last.fm. Each person then connects their own account in Settings → Listening. Needs the Last.fm connection on (`CODETTA_LASTFM`). Saved keys live in `lastfm-app.json`, each person's session in `lastfm.json`, both readable by Codetta only and never sent back to the browser. |
 | `CODETTA_WIKIPEDIA` | chosen in the app | `on`/`off`: **Wikipedia bios** at the top of an artist's folder and of a genre in Home. Artist bios need MusicBrainz on too: MusicBrainz names the artist's Wikidata item, and Codetta asks wikidata.org and wikipedia.org for that page. Genre bios match the genre against Wikidata's list of music genres (query.wikidata.org, once a month). |
@@ -119,6 +120,9 @@ services:
   more than one library, patterns can also use `{library}` (the name of the song's library) to say
   where it goes in the path, e.g. `{library}/{albumartist}/{album}/…`. A pattern that starts with a
   library's name (`MP3/{albumartist}/…`) moves songs into that library.
+- **A pattern per library.** Settings → Library → File and folder names gives each library a pattern
+  of its own; empty uses the main pattern. Files inside a library use its pattern and stay there
+  unless it names another library or uses `{library}`.
 - **`:ro` mounts are never written to.** A library mounted read-only is only ever read: Organize,
   Auto-match, the Inbox and the file tools leave it alone and say why. It still plays, shows in Home
   and goes to music apps like any other.

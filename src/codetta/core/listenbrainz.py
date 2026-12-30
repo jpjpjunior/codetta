@@ -8,6 +8,10 @@ folder (owner-only) or ``CODETTA_LISTENBRAINZ_TOKEN``, and is never sent back to
 Sends happen on a background thread so apps never wait. A listen that can't be sent (no
 network, ListenBrainz down) is kept in ``listenbrainz-pending.jsonl`` and sent with the next
 successful one.
+
+The server scrobbles go to is ListenBrainz itself unless the owner sets another ListenBrainz-API
+server (Koito, say) in Settings → Listening, or with ``CODETTA_LISTENBRAINZ_URL`` (e.g.
+``http://koito:8080``). History import and Popular songs always ask ListenBrainz itself.
 """
 
 from __future__ import annotations
@@ -18,16 +22,19 @@ import queue
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from collections.abc import Callable
 from pathlib import Path
 
+from codetta.core.addresses import address_problem, with_scheme
 from codetta.core.atomicwrite import atomic_write
 
 log = logging.getLogger("codetta")
 
-API = "https://api.listenbrainz.org/1"
+DEFAULT_SERVER = "https://api.listenbrainz.org"
+API = DEFAULT_SERVER + "/1"  # ListenBrainz's own API (public data and history import)
 MAX_PENDING = 2000
 BATCH = 100
 
@@ -44,12 +51,75 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirects)
 
 
+def clean_server(url: str | None) -> str:
+    """A ListenBrainz server address, tidied: http(s), no trailing slash, no /1 at the end. Blank means
+    ListenBrainz itself. Raises ValueError with a message for people if it can't be one."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    cleaned = with_scheme(raw).rstrip("/")
+    if cleaned.endswith("/1"):
+        cleaned = cleaned[:-2].rstrip("/")
+    problem = address_problem(cleaned)
+    if problem == "port":
+        raise ValueError("The port in the ListenBrainz server address should be a number, like :8080")
+    if problem:
+        raise ValueError("The ListenBrainz server address should look like https://api.listenbrainz.org or http://koito:8080")
+    return cleaned
+
+
+def api_root(server: str | None) -> str:
+    """The API address for scrobbling: ListenBrainz's, or another ListenBrainz-API server's (the /1 is added)."""
+    return (clean_server(server) or DEFAULT_SERVER) + "/1"
+
+
+class ListenBrainzServer:
+    """Which server scrobbles go to: ListenBrainz itself, or a ListenBrainz-API proxy (Koito, say).
+    The owner's choice, kept in ``listenbrainz-server.json`` in the config folder; ``CODETTA_LISTENBRAINZ_URL``
+    sets it from the environment and locks it."""
+
+    def __init__(self, file: Path, env_url: str | None = None) -> None:
+        self.file = file
+        self.env_url: str | None = None
+        if env_url and env_url.strip():
+            try:
+                self.env_url = clean_server(env_url) or None
+            except ValueError as exc:
+                log.warning("Ignoring CODETTA_LISTENBRAINZ_URL: %s", exc)
+        self._url = ""
+        try:
+            data = json.loads(file.read_text("utf-8"))
+            if isinstance(data, dict):
+                self._url = clean_server(str(data.get("url") or ""))
+        except (OSError, ValueError):
+            self._url = ""
+
+    @property
+    def url(self) -> str:
+        """The server address (no /1): ListenBrainz itself unless set."""
+        return self.env_url or self._url or DEFAULT_SERVER
+
+    @property
+    def locked(self) -> bool:
+        return self.env_url is not None
+
+    def set(self, url: str) -> None:
+        """Save the address ("" or ListenBrainz's own is it). Does nothing while CODETTA_LISTENBRAINZ_URL sets it."""
+        if self.locked:
+            return
+        cleaned = clean_server(url)
+        stored = "" if cleaned in ("", DEFAULT_SERVER) else cleaned
+        atomic_write(self.file, json.dumps({"url": stored}), private=True)
+        self._url = stored
+
+
 def http_post(url: str, headers: dict, body: bytes | None, timeout: float = 10, limit: int = 100_000) -> tuple[int, bytes]:
-    if not url.startswith(API + "/"):
-        raise ValueError("Only api.listenbrainz.org")
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("Only http:// and https:// addresses")
     req = urllib.request.Request(url, data=body, headers=headers, method="POST" if body is not None else "GET")
     try:
-        with _OPENER.open(req, timeout=timeout) as resp:  # fixed https host above, no redirects
+        with _OPENER.open(req, timeout=timeout) as resp:  # the server chosen above; no redirects
             return resp.status, resp.read(limit)
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read(10_000) if exc.fp else b""
@@ -79,8 +149,9 @@ class ListenBrainzError(Exception):
 
 class Scrobbler:
     def __init__(self, folder: Path, enabled: Callable[[], bool], env_token: str | None = None,
-                 post: Post = http_post, version: str = "") -> None:
+                 post: Post = http_post, version: str = "", server_url: Callable[[], str] | None = None) -> None:
         self.file = folder / "listenbrainz.json"
+        self.server_url = server_url or (lambda: DEFAULT_SERVER)
         self.pending_file = folder / "listenbrainz-pending.jsonl"
         self.enabled = enabled
         self.env_token = (env_token or "").strip() or None
@@ -125,12 +196,15 @@ class Scrobbler:
     def _save(self) -> None:
         atomic_write(self.file, json.dumps({"token": self._token, "user_name": self.user_name}), private=True)
 
+    def _api(self) -> str:
+        return api_root(self.server_url())
+
     def validate(self) -> str:
         """The ListenBrainz user name the token belongs to; ListenBrainzError if it's not valid."""
         if not self.token:
             raise ListenBrainzError("Add your ListenBrainz user token first.")
         try:
-            status, body = self.post(f"{API}/validate-token", {"Authorization": f"Token {self.token}"}, None)
+            status, body = self.post(f"{self._api()}/validate-token", {"Authorization": f"Token {self.token}"}, None)
         except (OSError, ValueError) as exc:
             raise ListenBrainzError(f"Couldn't reach ListenBrainz: {exc}") from exc
         data = _json(body)
@@ -199,8 +273,8 @@ class Scrobbler:
         if not self.ready:
             return None
         try:
-            status, raw = self.post(f"{API}/submit-listens", {"Authorization": f"Token {self.token}",
-                                                             "Content-Type": "application/json"},
+            status, raw = self.post(f"{self._api()}/submit-listens", {"Authorization": f"Token {self.token}",
+                                                                     "Content-Type": "application/json"},
                                     json.dumps(body).encode())
         except (OSError, ValueError) as exc:
             self.last_error = f"Couldn't reach ListenBrainz: {exc}"

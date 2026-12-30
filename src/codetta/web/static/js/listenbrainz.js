@@ -1,4 +1,5 @@
-// ListenBrainz scrobbling: the user token (Settings → Listening, shown while ListenBrainz is on).
+// ListenBrainz scrobbling: the user token and the server address (Settings → Listening, shown while
+// ListenBrainz is on). The owner chooses the address; everyone has their own token.
 // Part of Codetta's page; app.js is the entry point (see the note at its top).
 
 import { $, h, icon, setKids } from "./dom.js";
@@ -30,8 +31,11 @@ export function renderListenBrainzSettings() {
   if (!box) return;
   const d = listenbrainz.data;
   if (!lbOn() || !d) { box.replaceChildren(); return; }
+  const owner = !isPerson(); // the server address is the owner's, like the connection
   const input = h("input", { type: "password", name: "lb-token", autocomplete: "off", maxlength: "200", disabled: d.locked,
     placeholder: d.has_token ? "Saved (type a new one to change it)" : "From listenbrainz.org → Settings → User token" });
+  const urlInput = owner ? h("input", { type: "text", name: "lb-url", autocomplete: "off", spellcheck: "false", autocapitalize: "off",
+    maxlength: "500", disabled: d.url_locked, value: d.url || "", placeholder: "https://api.listenbrainz.org" }) : null;
   const slot = h("div", { class: "sk-check-slot" }, status(d));
   const form = h("form", { class: "sk-settings" },
     h("h3", { class: "field-label sk-head" }, "ListenBrainz scrobbling"),
@@ -39,6 +43,9 @@ export function renderListenBrainzSettings() {
       h("label", { class: "field" }, h("span", { class: "field-label" }, "User token"), input),
       d.locked ? h("p", { class: "conn-lock" }, "Set on the server by CODETTA_LISTENBRAINZ_TOKEN.") : null,
       h("p", { class: "hint" }, "Optional. With your token, what you play is kept in your ListenBrainz listening history (and improves its recommendations). Codetta keeps the token on this server and never shows it again."),
+      urlInput ? h("label", { class: "field" }, h("span", { class: "field-label" }, "Server address"), urlInput) : null,
+      d.url_locked ? h("p", { class: "conn-lock" }, "Set on the server by CODETTA_LISTENBRAINZ_URL.") : null,
+      urlInput ? h("p", { class: "hint" }, "Leave it as ListenBrainz, or point it at a ListenBrainz-API server of your own (like Koito) to send everyone's scrobbles there instead.") : null,
       slot),
     h("div", { class: "inbox-settings-actions" },
       d.has_token && !d.locked ? h("button", { class: "btn", type: "button", onclick: async () => {
@@ -52,10 +59,12 @@ export function renderListenBrainzSettings() {
     go.disabled = true;
     try {
       const token = input.value.trim();
-      const res = token ? await api("PUT", "/api/listenbrainz", { token }) : await api("POST", "/api/listenbrainz/test");
+      const body = { ...(token ? { token } : {}), ...(urlInput ? { url: urlInput.value.trim() } : {}) };
+      const res = token || urlInput ? await api("PUT", "/api/listenbrainz", body) : await api("POST", "/api/listenbrainz/test");
       listenbrainz.data = res;
       renderListenBrainzSettings();
-      toast(res.error ? res.error : `Scrobbling to ${res.user_name || "ListenBrainz"}`, res.error ? "error" : "success");
+      toast(res.error ? res.error : res.has_token ? `Scrobbling to ${res.user_name || "ListenBrainz"}` : "Saved",
+        res.error ? "error" : "success");
     } catch (err) { toast(err.message, "error"); } finally { go.disabled = false; }
   });
   setKids(box, form);

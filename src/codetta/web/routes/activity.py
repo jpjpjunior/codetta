@@ -112,6 +112,18 @@ def register(app, shared) -> None:
         done = [r for r in outcome.results if r.ok]
         skipped = [r for r in outcome.results if r.skipped]
         failed = [r for r in outcome.results if not r.ok and not r.skipped]
+        # A match from Deezer / iTunes / Discogs (no MusicBrainz IDs in the files): its catalog match
+        # follows the tags, so undoing it makes the album unmatched again, and redoing it matched.
+        rstore = getattr(shared, "refresh_store", None)
+        if done and rstore is not None:
+            paths = [r.path for r in done]
+            if entry.get("kind") == "musicbrainz" and isinstance(entry.get("catalog"), dict):
+                rstore.forget_catalog_paths(paths)
+            elif entry.get("kind") == "undo" and entry.get("undoes") is not None:
+                orig = activity.get(entry["undoes"]) or {}
+                cat = orig.get("catalog")
+                if isinstance(cat, dict) and cat.get("release") and cat.get("source"):
+                    rstore.record_catalog_match(paths, str(cat["release"]), str(cat["source"]))
         n = len(outcome.results)
         # Name the original change, however many times it's been undone/redone.
         what = entry.get("root_message") or entry["message"]

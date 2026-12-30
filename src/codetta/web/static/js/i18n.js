@@ -14,7 +14,8 @@
 //
 // English readers never load a catalog, so this costs them nothing.
 
-export const LANGUAGES = { en: "English", es: "Español" };
+export const LANGUAGES = { en: "English", es: "Español", ar: "العربية" };
+const RTL = new Set(["ar", "fa", "he", "ur"]);
 const KEY = "codetta-lang";
 const ATTRS = ["placeholder", "title", "aria-label", "alt"];
 
@@ -156,6 +157,7 @@ export async function startI18n() {
   // "Nothing to change in {x}.", which would otherwise swallow the rest as if it were a name.
   for (const bucket of [...cat.byFirst.values(), ...cat.byLast.values()]) bucket.sort((a, b) => b.weight - a.weight);
   document.documentElement.lang = code;
+  document.documentElement.dir = RTL.has(code) ? "rtl" : "ltr";
   // The few words the stylesheet draws itself (quick settings' On / Off).
   for (const [v, word] of [["--t-on", "On"], ["--t-off", "Off"]]) {
     document.documentElement.style.setProperty(v, JSON.stringify(cat.exact.get(word) || word));

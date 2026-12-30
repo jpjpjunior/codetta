@@ -70,6 +70,7 @@ class Settings:
     audiomuse_token: str | None = None
     listenbrainz: bool | None = None  # the ListenBrainz connection (CODETTA_LISTENBRAINZ)
     listenbrainz_token: str | None = None  # CODETTA_LISTENBRAINZ_TOKEN: scrobble with this token (locks the field)
+    listenbrainz_url: str | None = None  # CODETTA_LISTENBRAINZ_URL: scrobble to your own ListenBrainz-API server
     lastfm: bool | None = None  # the Last.fm connection (CODETTA_LASTFM)
     lastfm_key: str | None = None  # CODETTA_LASTFM_API_KEY / _SECRET: set (and lock) the API account
     lastfm_secret: str | None = None
@@ -121,6 +122,7 @@ class Settings:
             audiomuse_token=(env("AUDIOMUSE_TOKEN") or "").strip() or None,
             listenbrainz=parse_switch(env("LISTENBRAINZ")),
             listenbrainz_token=(env("LISTENBRAINZ_TOKEN") or "").strip() or None,
+            listenbrainz_url=(env("LISTENBRAINZ_URL") or "").strip() or None,
             lastfm=parse_switch(env("LASTFM")),
             lastfm_key=(env("LASTFM_API_KEY") or "").strip() or None,
             lastfm_secret=(env("LASTFM_SECRET") or "").strip() or None,
@@ -495,7 +497,8 @@ class SubsonicSettingsIn(BaseModel):
 
 
 class ListenBrainzIn(BaseModel):
-    token: str = Field("", max_length=200)  # "" removes it
+    token: str | None = Field(default=None, max_length=200)  # None: keep it; "" removes it
+    url: str | None = Field(default=None, max_length=500)  # server address; None: keep it; the owner's to set
 
 
 class PlayedIn(BaseModel):
@@ -834,6 +837,11 @@ class SlskdPickIn(BaseModel):
 
 class PatternIn(BaseModel):
     pattern: str = Field(max_length=10_000)
+    libraries: dict[str, str] | None = None  # library name -> pattern, when saving Organize's settings
+
+
+class PatternExampleIn(PatternIn):
+    library: str = Field(default="", max_length=300)  # show the example inside this library
 
 
 class ConnectionsIn(BaseModel):
@@ -1007,7 +1015,7 @@ def _log_preset(activity: ActivityLog, name: str, mode: str, results: list[Apply
 
 
 def _log_musicbrainz(activity: ActivityLog, release: dict, files: list[dict], results: list[dict],
-                     covers: bool, undo: dict | None, refresh: bool = False) -> None:
+                     covers: bool, undo: dict | None, refresh: bool = False, catalog: dict | None = None) -> None:
     ok = [r for r in results if r["ok"]]
     failed = [r for r in results if not r["ok"]]
     changed = {f["path"]: f["changes"] for f in files if f["path"] in {r["path"] for r in ok}}
@@ -1030,11 +1038,14 @@ def _log_musicbrainz(activity: ActivityLog, release: dict, files: list[dict], re
                    else f"Tagged {len(ok)} of {len(results)} tracks from MusicBrainz: {what}")
     else:
         message = f"Updated {target} from MusicBrainz: {what}" if refresh else f"Tagged {target} from MusicBrainz: {what}"
+    extra = {"release": release.get("id")}
+    if catalog:
+        extra["catalog"] = catalog
     activity.add(
         "musicbrainz", message, ok=not failed,
         files=[r["path"] for r in results], changes=diff if ok else [],
         errors=[{"path": r["path"], "error": r["error"] or ""} for r in failed],
-        undo=undo, extra={"release": release.get("id")},
+        undo=undo, extra=extra,
     )
 
 

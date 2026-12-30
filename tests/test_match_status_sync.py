@@ -125,6 +125,23 @@ def test_deezer_catalog_match_clears_unmatched_everywhere_and_survives_move(albu
         c.__exit__(None, None, None)
 
 
+def test_undoing_a_catalog_match_makes_the_album_unmatched_again(album_dir, tmp_path):  # noqa: F811
+    _app, c = make_client(album_dir, tmp_path)
+    try:
+        assert c.get("/api/library-health").json()["unmatched"] == 1
+        res = c.post("/api/musicbrainz/apply", json={"folder": FOLDER, "release": "deezer:302127", "cover": "none"})
+        assert res.status_code == 200 and res.json()["failed"] == 0
+        assert c.get("/api/library-health").json()["unmatched"] == 0
+
+        applied = c.get("/api/activity", params={"limit": 1}).json()[0]
+        assert c.post(f"/api/activity/{applied['id']}/undo").status_code == 200
+        assert c.get("/api/library-health").json()["unmatched"] == 1
+
+        undone = c.get("/api/activity", params={"limit": 1}).json()[0]
+        assert undone["kind"] == "undo" and c.post(f"/api/activity/{undone['id']}/undo").status_code == 200
+        assert c.get("/api/library-health").json()["unmatched"] == 0
+    finally:
+        c.__exit__(None, None, None)
 def test_manual_mb_apply_clears_automatch_need_you_item(album_dir, tmp_path):  # noqa: F811
     # Pre-seed Auto-match's store as if it had left this folder in "Need you" (REVIEW).
     cfg = tmp_path / "config"

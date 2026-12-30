@@ -143,6 +143,22 @@ class RefreshStore:
             if len(self._match_history) > 64:
                 self._match_history = self._match_history[-64:]
 
+    def forget_catalog_paths(self, paths: Iterable[str]) -> None:
+        """Undo a non-MusicBrainz match: these files are no longer known as matched."""
+        items = [p for p in paths if p]
+        if not items:
+            return
+        with self.lock:
+            gone = [p for p in items if self.db.execute("SELECT 1 FROM catalog_matches WHERE path = ?", (p,)).fetchone()]
+            if not gone:
+                return
+            self.db.executemany("DELETE FROM catalog_matches WHERE path = ?", [(p,) for p in gone])
+            self._catalog_paths = None
+            self.matches_version += 1
+            self._match_history.append((self.matches_version, frozenset(gone)))
+            if len(self._match_history) > 64:
+                self._match_history = self._match_history[-64:]
+
     def matched_catalog_paths(self) -> frozenset[str]:
         """Paths matched via Deezer, iTunes, or Discogs (cached in memory)."""
         with self.lock:

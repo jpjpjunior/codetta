@@ -207,6 +207,51 @@ def test_the_env_token_is_locked(tmp_path):
     assert s.token == "e" * 36 and s.locked
 
 
+def test_scrobbles_can_go_to_another_listenbrainz_server(tmp_path):
+    from codetta.core.listenbrainz import ListenBrainzServer
+    fake = FakeLB()
+    server = ListenBrainzServer(tmp_path / "listenbrainz-server.json")
+    assert server.url == "https://api.listenbrainz.org" and not server.locked
+    server.set("http://koito:8080/1/")
+    assert server.url == "http://koito:8080"  # the /1 API path is added when sending
+    assert ListenBrainzServer(tmp_path / "listenbrainz-server.json").url == "http://koito:8080"  # saved
+    s = Scrobbler(tmp_path, lambda: True, post=fake, server_url=lambda: server.url)
+    s.set_token("t" * 36)
+    s.listened({"artist": "A", "title": "One"}, when=1)
+    assert wait_for(lambda: fake.calls)
+    assert fake.calls[0][0] == "http://koito:8080/1/submit-listens"
+    assert s.validate() == "gav"
+    assert fake.calls[-1][0] == "http://koito:8080/1/validate-token"
+
+
+def test_custom_listenbrainz_server_address_is_tidied_and_locked(tmp_path):
+    from codetta.core.listenbrainz import API, ListenBrainzServer, api_root, clean_server
+    assert clean_server("koito:8080") == "http://koito:8080"
+    assert clean_server("https://music.example/koito/1/") == "https://music.example/koito"
+    assert api_root("https://music.example/koito") == "https://music.example/koito/1"
+    assert clean_server("") == "" and api_root("") == API
+    for bad in ("ftp://host", "http://user:pw@host", "http://host/?a=1", "http://host:port"):
+        with pytest.raises(ValueError):
+            clean_server(bad)
+    assert ListenBrainzServer(tmp_path / "bad.json", env_url="ftp://host").url == "https://api.listenbrainz.org"
+    server = ListenBrainzServer(tmp_path / "server.json", env_url="http://env-server:9000/1")
+    assert server.url == "http://env-server:9000" and server.locked
+    server.set("http://other:1")
+    assert server.url == "http://env-server:9000"  # CODETTA_LISTENBRAINZ_URL wins
+
+
+def test_the_listenbrainz_url_env_locks_the_address(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from codetta.web.app import Settings, create_app
+    (tmp_path / "music").mkdir()
+    app = create_app(Settings(music_dir=tmp_path / "music", config_dir=tmp_path / "config", auth=False,
+                              listenbrainz_url="http://koito:8080/1"))
+    with TestClient(app) as c:
+        out = c.get("/api/listenbrainz").json()
+        assert out["url"] == "http://koito:8080" and out["url_locked"]
+        assert c.put("/api/listenbrainz", json={"url": "http://elsewhere:9"}).json()["url"] == "http://koito:8080"
+
+
 # --- Transcoding --------------------------------------------------------------------------------
 
 

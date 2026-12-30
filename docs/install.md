@@ -116,6 +116,8 @@ own folder. To move albums between libraries on purpose, start the pattern with 
 (`Library Two/{albumartist}/…`), or use `{library}` for the library a file is in. Organize can
 move an album from one to another even across drives: it copies, checks the copy, and only then
 removes the original, and Undo moves it back. A name with spaces needs no quotes in this form.
+Want different names in different libraries (soundtracks in one layout, albums in another)?
+**Settings → Library → File and folder names** gives each library a pattern of its own.
 
 **Settings → Library → Music folders** lists each library Codetta found this way, and says which
 ones it can't write to. On a read-only one you can browse, search and play, and saving tags says

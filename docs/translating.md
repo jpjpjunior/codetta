@@ -2,12 +2,12 @@
 
 # Translating Codetta
 
-Codetta's page speaks **English** and **Spanish (Español)**. It follows each
+Codetta's page speaks **English**, **Spanish (Español)** and **Arabic (العربية)**. It follows each
 browser's language, and **Settings → General → Language** picks another one for that
 browser. Your music is never translated: titles, artists, albums, folder names
 and tag values always show exactly as they are in your files.
 
-The Spanish was drafted by the Codetta team. If a word sounds off, or you'd
+The Spanish and Arabic were drafted by the Codetta team. If a word sounds off, or you'd
 like to add your language, you're very welcome to help.
 
 ## Fix a translation
@@ -36,7 +36,8 @@ Open a pull request with your change, or open an issue with the label
 2. Translate the right-hand side of every line. The `words` section holds
    counted words, singular then plural: `"track": ["piste", "pistes"]`.
 3. Add the code and name to `LANGUAGES` at the top of
-   [`js/i18n.js`](../src/codetta/web/static/js/i18n.js).
+   [`js/i18n.js`](../src/codetta/web/static/js/i18n.js). If your language reads
+   right to left, add its code to `RTL` there as well.
 4. Run `pytest tests/test_i18n.py`. It checks every line is translated and that
    no `{name}` went missing.
 

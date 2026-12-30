@@ -549,14 +549,20 @@ export function functionList(functions, insert) {
 
 /** The folder-pattern editor (Organize and Settings): the pattern, ready-made patterns, tokens and
  * functions to insert, and a live example. onChange runs on every edit. */
-export function patternField(value, presets, onChange = () => {}, functions = []) {
+export function patternField(value, presets, onChange = () => {}, functions = [], opts = {}) {
   const exBox = h("div", { class: "org-example", "aria-live": "polite" });
   let timer = null;
   const showExample = () => {
     clearTimeout(timer);
     timer = setTimeout(async () => {
+      if (opts.optional && !input.value.trim()) {
+        setKids(exBox, h("span", { class: "hint" }, opts.emptyHint || ""));
+        return;
+      }
       let ex = null;
-      try { ex = await api("POST", "/api/organize/example", { pattern: input.value }); } catch { /* shown empty */ }
+      try {
+        ex = await api("POST", "/api/organize/example", { pattern: input.value, ...(opts.library ? { library: opts.library } : {}) });
+      } catch { /* shown empty */ }
       setKids(exBox, !ex ? null : ex.ok
         ? [h("span", { class: "org-ex-label" }, "Example"), h("code", { dir: "auto" }, ex.single),
           h("code", { dir: "auto" }, ex.multi), h("span", { class: "hint" }, "Second line: a multi-disc album")]
@@ -566,7 +572,8 @@ export function patternField(value, presets, onChange = () => {}, functions = []
   // One line for a pattern, growing to fit a Picard script laid out on many (line breaks are left
   // out of the names, as in Picard).
   const input = h("textarea", { rows: "1", spellcheck: "false", autocomplete: "off", maxlength: "10000",
-    autocapitalize: "off", "aria-label": "Pattern", class: "org-pattern" });
+    autocapitalize: "off", "aria-label": opts.ariaLabel || "Pattern", class: "org-pattern",
+    placeholder: opts.optional ? (opts.placeholder || "") : "" });
   input.value = value;
   const fit = () => {
     input.style.height = "auto";
@@ -594,7 +601,7 @@ export function patternField(value, presets, onChange = () => {}, functions = []
   const hasLibraries = (state.status?.music_folders || []).length > 0;
   const tokens = hasLibraries ? [["Library", "{library}"], ...ORG_TOKENS] : ORG_TOKENS;
   const el = h("div", { class: "field" },
-    h("span", { class: "field-label" }, "Pattern"),
+    h("span", opts.label ? { class: "field-label", dir: "auto" } : { class: "field-label" }, opts.label || "Pattern"),
     h("div", { class: "org-pattern-row" }, input, patterns),
     h("div", { class: "org-tokens", role: "group", "aria-label": "Insert" },
       tokens.map(([label, text]) => h("button", { type: "button", class: "chip-btn", onclick: () => insert(text) }, label))),
@@ -610,18 +617,43 @@ export async function patternSettings() {
   let s;
   try { s = await api("GET", "/api/organize/settings"); } catch (err) { return h("p", { class: "error-box" }, err.message); }
   let saved = s.pattern;
+  const savedLibs = Object.fromEntries((s.libraries || []).map((lib) => [lib.name, lib.pattern || ""]));
   const save = h("button", { class: "btn primary", type: "button", disabled: true }, "Save");
   const reset = h("button", { class: "btn", type: "button", hidden: saved === s.default }, "Use the default");
-  const field = patternField(saved, s.presets, (v) => { save.disabled = v === saved || !v.trim(); }, s.functions);
+  const libFields = [];
+  const dirty = () => (field.input.value.trim() !== saved || !field.input.value.trim()
+    || libFields.some(({ name, field: f }) => f.input.value.trim() !== (savedLibs[name] || "")));
+  const refreshSave = () => { save.disabled = !dirty(); };
+  const field = patternField(saved, s.presets, refreshSave, s.functions);
+  const libBox = (s.libraries || []).length ? h("div", { class: "org-libraries" },
+    h("h3", { class: "field-label sk-head" }, "Each library can have its own pattern"),
+    h("p", { class: "hint" }, "Leave one empty to use the pattern above. Files stay inside their own library unless its pattern names another library or uses {library}."),
+    (s.libraries || []).map((lib) => {
+      const f = patternField(savedLibs[lib.name] || "", s.presets, refreshSave, s.functions, {
+        library: lib.name, label: lib.name, ariaLabel: tr("Pattern for {name}", { name: lib.name }),
+        optional: true, emptyHint: "Using the main pattern", placeholder: "Using the main pattern" });
+      libFields.push({ name: lib.name, field: f });
+      return h("div", { class: "lib-pattern" }, f.el);
+    })) : null;
   save.addEventListener("click", async () => {
     save.disabled = true;
-    try { saved = (await api("PUT", "/api/organize/settings", { pattern: field.input.value })).pattern; toast("Saved", "success"); reset.hidden = saved === s.default; }
-    catch (err) { toast(err.message, "error"); save.disabled = false; }
+    try {
+      const res = await api("PUT", "/api/organize/settings", {
+        pattern: field.input.value,
+        ...(libBox ? { libraries: Object.fromEntries(libFields.map(({ name, field: f }) => [name, f.input.value.trim()])) } : {}),
+      });
+      saved = res.pattern;
+      for (const lib of res.libraries || []) savedLibs[lib.name] = lib.pattern || "";
+      refreshSave();
+      toast("Saved", "success");
+      reset.hidden = saved === s.default;
+    } catch (err) { toast(err.message, "error"); save.disabled = false; }
   });
   reset.addEventListener("click", () => { field.input.value = s.default; field.input.dispatchEvent(new Event("input")); });
   return h("div", { class: "set-pad" },
     h("p", { class: "hint set-lead" }, "How Codetta names files and folders when it moves them: Organize, Auto-match (with names and folders on) and the inbox all use this pattern."),
     field.el,
+    libBox,
     h("div", { class: "set-actions" }, reset, save));
 }
 

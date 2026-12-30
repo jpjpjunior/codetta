@@ -27,6 +27,7 @@ every move (see ``undo_moves``).
 from __future__ import annotations
 
 import errno
+import json
 import os
 import re
 import secrets
@@ -40,7 +41,7 @@ from pathlib import Path
 
 from codetta.core import patterns
 from codetta.core.artistrules import ArtistRule, apply_tag_rules, folder_artist_for
-from codetta.core.atomicwrite import rename_no_replace as _rename_no_replace
+from codetta.core.atomicwrite import atomic_write, rename_no_replace as _rename_no_replace
 from codetta.core.library import LibraryPathError, is_special
 from codetta.core.engine import SUPPORTED_EXTENSIONS, copy_details, file_lock
 from codetta.core.patterns import PatternError
@@ -289,24 +290,61 @@ def multi_disc_albums(sources: Iterable[Source]) -> set[tuple[str, str]]:
     return out
 
 
+def _organize_data(file: Path) -> dict:
+    try:
+        data = json.loads(file.read_text("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def load_pattern(file: Path) -> str:
     """The pattern saved in the config folder, or the default."""
-    import json
-
     try:
-        pattern = json.loads(file.read_text("utf-8")).get("pattern")
+        pattern = _organize_data(file).get("pattern")
         return check_pattern(pattern) if isinstance(pattern, str) else DEFAULT_PATTERN
     except (OSError, ValueError, AttributeError):
         return DEFAULT_PATTERN
 
 
-def save_pattern(file: Path, pattern: str) -> None:
-    import json
+def load_patterns(file: Path) -> tuple[str, dict[str, str]]:
+    """The main pattern and any per-library patterns saved with it (library name -> pattern)."""
+    data = _organize_data(file)
+    try:
+        raw = data.get("pattern")
+        pattern = check_pattern(raw) if isinstance(raw, str) else DEFAULT_PATTERN
+    except (ValueError, PatternError):
+        pattern = DEFAULT_PATTERN
+    libraries: dict[str, str] = {}
+    raw_libraries = data.get("libraries")
+    if isinstance(raw_libraries, dict):
+        for name, value in raw_libraries.items():
+            if isinstance(name, str) and name.strip() and isinstance(value, str) and value.strip():
+                try:
+                    libraries[name.strip()] = check_pattern(value)
+                except PatternError:
+                    continue
+    return pattern, libraries
 
-    from codetta.core.atomicwrite import atomic_write
 
+def save_pattern(file: Path, pattern: str, libraries: dict[str, str] | None = None) -> None:
+    """Save the main pattern and (when ``libraries`` is given) the per-library patterns, keeping
+    those already saved when it isn't."""
     pattern = check_pattern(pattern)
-    atomic_write(file, json.dumps({"pattern": pattern}, indent=2))
+    if libraries is None:
+        libraries = load_patterns(file)[1]
+    clean: dict[str, str] = {}
+    for name, value in libraries.items():
+        name = (name or "").strip()
+        if not name or not (value or "").strip():
+            continue
+        if len(name) > 300 or "/" in name or "\\" in name or name in (".", ".."):
+            raise PatternError("A library name can't be empty or contain / or \\.")
+        clean[name] = check_pattern(value)
+    data: dict = {"pattern": pattern}
+    if clean:
+        data["libraries"] = clean
+    atomic_write(file, json.dumps(data, indent=2))
 
 
 
@@ -544,49 +582,56 @@ def _folders_as_they_are(root: Root, wanted: dict[str, str]) -> dict[str, str]:
 
 def plan_moves(root: Root, sources: list[Source], pattern: str,
                library_roots: Iterable[str] = (), scripts: list[str] = (),
-               artist_rules: Iterable[ArtistRule] = ()) -> list[Move]:
+               artist_rules: Iterable[ArtistRule] = (),
+               library_patterns: dict[str, str] | None = None) -> list[Move]:
     """Where each file would go. Reads nothing but names; writes nothing.
 
     When ``library_roots`` lists mounted/linked sub-libraries inside the music folder (e.g.
-    ``Library One``), files already inside one of them stay inside that library unless ``pattern``
-    uses ``{library}`` or explicitly starts with a library name. ``artist_rules`` and ``scripts``
-    run on each song first, as Picard does."""
+    ``Library One``), files already inside one of them stay inside that library unless the pattern
+    uses ``{library}`` or explicitly starts with a library name. ``library_patterns`` gives a library
+    a pattern of its own (library name -> pattern), used for files inside it instead of ``pattern``.
+    ``artist_rules`` and ``scripts`` run on each song first, as Picard does."""
     pattern = check_pattern(pattern)
+    lib_patterns = {name: check_pattern(p) for name, p in (library_patterns or {}).items() if p}
     sources = with_artist_rules(sources, list(artist_rules))
     sources = with_tagger_scripts(sources, list(scripts))
     roots = set(library_roots)
     roots_cf = {r.casefold() for r in roots}
-    pattern_has_library = any(
-        alt.strip().lower() == "library"
-        for t in _TOKEN.findall(pattern)
-        for alt in t.split("|")
-    )
-    first_seg = pattern.split("/", 1)[0].strip()
-    pattern_targets_root = first_seg.casefold() in roots_cf if roots_cf else False
     multi = multi_disc_albums(sources)
     moves: list[Move] = []
     claimed: dict[str, str] = {}  # destination (case-folded) -> source that takes it
     folder_songs: dict[Path, dict[str, str]] = {}  # songs already in each destination folder
-    needs_names = any(t.split("|")[0].strip().lower() in ("albumartist", "artist", "album", "folder_artist")
-                      for t in _TOKEN.findall(pattern))
+    pattern_info: dict[str, tuple[bool, bool, bool]] = {}  # pattern -> (needs names, has {library}, targets a root)
+
+    def info(pat: str) -> tuple[bool, bool, bool]:
+        if pat not in pattern_info:
+            has_library = any(alt.strip().lower() == "library" for t in _TOKEN.findall(pat) for alt in t.split("|"))
+            first = pat.split("/", 1)[0].strip()
+            targets = first.casefold() in roots_cf if roots_cf else False
+            needs = any(t.split("|")[0].strip().lower() in ("albumartist", "artist", "album", "folder_artist")
+                        for t in _TOKEN.findall(pat))
+            pattern_info[pat] = (needs, has_library, targets)
+        return pattern_info[pat]
     wanted: dict[str, str] = {}
     unplaced: dict[str, Move] = {}
     for s in sources:
-        if needs_names and not s.placeable():
-            unplaced[s.rel] = Move(s.rel, s.rel, "keep", "Not enough tags to place it (no artist or album), so it stays where it is")
-            continue
         src_lib = s.library
         if not src_lib and roots and "/" in s.rel:
             top = s.rel.split("/", 1)[0]
             if top in roots:
                 src_lib = top
+        chosen = lib_patterns.get(src_lib, pattern) if src_lib else pattern
+        needs_names, has_library, targets_root = info(chosen)
+        if needs_names and not s.placeable():
+            unplaced[s.rel] = Move(s.rel, s.rel, "keep", "Not enough tags to place it (no artist or album), so it stays where it is")
+            continue
         s_eff = s if s.library == src_lib else replace(s, library=src_lib)
         try:
-            dst = render(pattern, s_eff, album_key(s_eff) in multi)
+            dst = render(chosen, s_eff, album_key(s_eff) in multi)
         except PatternError as exc:
             unplaced[s.rel] = Move(s.rel, s.rel, "error", str(exc))
             continue
-        if src_lib and not pattern_has_library and not pattern_targets_root:
+        if src_lib and not has_library and not targets_root:
             dst = f"{src_lib}/{dst}"
         wanted[s.rel] = dst
     wanted = _folders_as_they_are(root, wanted)

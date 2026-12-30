@@ -297,6 +297,9 @@ def test_custom_pattern_and_saved_setting(client):
     assert client.post("/api/organize/preview", json={"folder": "Downloads"}).json()["pattern"] == "{album}/{title}"
     assert client.put("/api/organize/settings", json={"pattern": "{album"}).status_code == 422
     assert client.post("/api/organize/preview", json={"folder": "Downloads", "pattern": "nope"}).status_code == 422
+    # With no mounted libraries there are none to give their own pattern to.
+    assert client.get("/api/organize/settings").json()["libraries"] == []
+    assert client.put("/api/organize/settings", json={"pattern": "{album}/{title}", "libraries": {"Other": "{title}"}}).status_code == 422
 
 
 def test_example(client):

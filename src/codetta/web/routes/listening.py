@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from codetta.core.library import LibraryPathError
 from codetta.core.lastfm import HEX32, LastfmApp, LastfmError, LastfmScrobbler
-from codetta.core.listenbrainz import ListenBrainzError, Scrobbler
+from codetta.core.listenbrainz import ListenBrainzError, ListenBrainzServer, Scrobbler, clean_server
 from codetta.core.listening import Listening, moves_in
 from codetta.core.people import ForPerson, PerPerson, current_person
 from codetta.core import mixcovers, playlistcovers
@@ -190,8 +190,10 @@ def register(app, shared) -> None:
     library = shared.library
     people = shared.people
     post = {"post": shared.listenbrainz_post} if shared.listenbrainz_post else {}
+    lb_server = ListenBrainzServer(settings.config_dir / "listenbrainz-server.json", settings.listenbrainz_url)
+    server_url = lambda: lb_server.url  # noqa: E731
     owner_scrobbler = Scrobbler(settings.config_dir, lambda: connections.enabled("listenbrainz"),
-                                env_token=settings.listenbrainz_token, version=VERSION, **post)
+                                env_token=settings.listenbrainz_token, server_url=server_url, version=VERSION, **post)
     # Each listener's own: their favourites, plays, playlists, queue and ListenBrainz, in people/<id>/.
     # A listener's ListenBrainz is theirs to set up, so it isn't behind the owner's switch (only
     # offline mode stops it).
@@ -199,7 +201,8 @@ def register(app, shared) -> None:
                               lambda pid: Listening(people.data_dir(pid) / "listening.sqlite3"),
                               lambda: [p.id for p in people.list()])
     scrobbler_hub = PerPerson(owner_scrobbler,
-                              lambda pid: Scrobbler(people.data_dir(pid), lambda: not settings.offline, version=VERSION, **post),
+                              lambda pid: Scrobbler(people.data_dir(pid), lambda: not settings.offline, server_url=server_url,
+                                                    version=VERSION, **post),
                               lambda: [p.id for p in people.list()])
     listening = ForPerson(listening_hub)
     scrobbler = ForPerson(scrobbler_hub)
@@ -267,7 +270,8 @@ def register(app, shared) -> None:
 
     def lb_out() -> dict:
         return {"enabled": lb_enabled(), "has_token": bool(scrobbler.token),
-                "locked": scrobbler.locked, "user_name": scrobbler.user_name, "error": scrobbler.last_error,
+                "locked": scrobbler.locked, "url": lb_server.url, "url_locked": lb_server.locked,
+                "user_name": scrobbler.user_name, "error": scrobbler.last_error,
                 "pending": scrobbler.pending(), "sent": scrobbler.sent}
 
     @app.get("/api/listenbrainz")
@@ -277,14 +281,24 @@ def register(app, shared) -> None:
 
     @app.put("/api/listenbrainz")
     def put_listenbrainz(body: ListenBrainzIn) -> dict:
-        token = body.token.strip()
+        if body.url is not None and not is_owner():
+            raise HTTPException(403, "Only the server's owner can change the ListenBrainz server address.")
+        token = body.token.strip() if body.token is not None else None
         if token and (len(token) < 20 or any(c.isspace() for c in token) or not token.isprintable()):
             raise HTTPException(422, "That doesn't look like a ListenBrainz user token (listenbrainz.org → Settings).")
+        if body.url is not None and not lb_server.locked:
+            try:
+                clean_server(body.url)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
         try:
-            scrobbler.set_token(token)
+            if body.url is not None:
+                lb_server.set(body.url)
+            if token is not None:
+                scrobbler.set_token(token)
         except OSError as exc:
             raise HTTPException(500, f"Could not save to the config folder: {exc}") from exc
-        if token and lb_enabled():  # off, or offline: nothing leaves the server
+        if lb_enabled() and scrobbler.token and (token or body.url is not None):  # off, or offline: nothing leaves the server
             try:
                 scrobbler.validate()
                 scrobbler.last_error = None

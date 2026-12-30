@@ -153,6 +153,24 @@ def test_their_own_listenbrainz(env):
     assert sent and all(auth.endswith("SAM1") for auth, _ in sent)
 
 
+def test_the_owner_chooses_the_listenbrainz_server(env):
+    owner, sam, lb = env["owner"], env["sam"], env["lb"]
+    assert sam.put("/api/listenbrainz", json={"token": "t" * 32 + "SAM1", "url": "http://koito:8080"}).status_code == 403
+    assert not sam.get("/api/listenbrainz").json()["has_token"]
+    bad = owner.put("/api/listenbrainz", json={"url": "ftp://koito"})
+    assert bad.status_code == 422 and "should look like" in bad.json()["detail"]
+    out = owner.put("/api/listenbrainz", json={"url": "http://koito:8080/1/"}).json()
+    assert out["url"] == "http://koito:8080" and not out["url_locked"]
+    assert lb.calls == []  # connection off: nothing leaves the server
+    owner.put("/api/connections", json={"enabled": {"listenbrainz": True}})
+    out = owner.put("/api/listenbrainz", json={"token": "t" * 36}).json()
+    assert out["has_token"] and lb.calls[-1][0] == "http://koito:8080/1/validate-token"
+    out = sam.put("/api/listenbrainz", json={"token": "t" * 32 + "SAM1"}).json()
+    assert out["has_token"] and out["url"] == "http://koito:8080"
+    assert lb.calls[-1][0] == "http://koito:8080/1/validate-token"
+    assert owner.put("/api/listenbrainz", json={"url": ""}).json()["url"] == "https://api.listenbrainz.org"
+
+
 def test_passwords(env):
     owner, sam, app = env["owner"], env["sam"], env["app"]
     other = TestClient(app)

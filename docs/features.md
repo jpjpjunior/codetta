@@ -136,7 +136,7 @@ Everything Codetta does. First the whole list, a line each; tap one to read more
 - [Every setting in one place](#settings), with a search
 - [Backup and restore](#backup-and-restore) in one file
 - [Light and dark themes](#and-the-rest)
-- [English and Spanish](#in-your-language)
+- [English, Spanish and Arabic](#in-your-language)
 - [21 kinds of audio file](#supported-formats), from MP3 and FLAC to DSD
 
 ## Search your whole library
@@ -231,7 +231,7 @@ never overwritten.
 
 ## In your language
 
-Codetta's page is in **English** and **Spanish**. It follows your browser's
+Codetta's page is in **English**, **Spanish** and **Arabic**. It follows your browser's
 language, and **Settings → General → Language** picks one for that browser. Your music is
 never translated: titles, artists and folder names show exactly as they are.
 More languages are welcome: see [Translating Codetta](translating.md).
@@ -294,7 +294,9 @@ Plex or Lyrion under Music apps & server, everything else under Connections.
 What you play, in Codetta's player and in your music apps, can go to ListenBrainz, Last.fm or
 both. Each is a connection under Settings → Listening.
 
-- **ListenBrainz:** paste your user token from listenbrainz.org → Settings.
+- **ListenBrainz:** paste your user token from listenbrainz.org → Settings. Using a ListenBrainz-API
+  server of your own (like Koito) for scrobbling? Change **Server address** under the token field,
+  or set `CODETTA_LISTENBRAINZ_URL`; the owner sets it once for everyone.
 - **Last.fm:** the owner adds a Last.fm API key and shared secret once (from
   last.fm/api/accounts; making a new one needs Last.fm Pro, but any key you already have works).
   Then each person taps **Connect Last.fm**, allows Codetta on last.fm, and comes back. Or set
@@ -902,6 +904,9 @@ empty, so `$if` can test it.
 
 Your default pattern lives in **Settings → Library → File and folder names**.
 Organize, Auto-match (with names and folders on) and the inbox all use it.
+With more than one library inside the music folder, each library can have a pattern of its own
+right under it; leave one empty to use the default. Files inside a library use that library's
+pattern, and stay inside their own library unless its pattern names another one or uses `{library}`.
 
 You see every move before anything happens. Codetta never overwrites a file:
 if a name is taken, that file is listed and left alone. Lyrics files
@@ -1032,7 +1037,9 @@ album was converted to FLAC, both work. Library health lists these albums too.
 ## Library health
 
 A card at the top of the Library page says how many things are worth a look
-("23 things to look at"). It opens one list, grouped by kind:
+("23 things to look at"). It opens one list, grouped by kind. After an edit it re-checks only
+the albums that changed, so a match or tag fix shows up straight away even in a big library; a
+full pass still runs every ten minutes.
 
 - **Shows up split in your player:** an album whose tracks spell the album
   name, album artist or year differently, or that has features but no album

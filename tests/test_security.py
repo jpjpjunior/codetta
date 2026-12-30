@@ -928,6 +928,11 @@ def test_listeners_reach_only_what_they_may(music, tmp_path):
         # Never the inbox or Recently deleted, even through an allowed route
         for where in ("@deleted", "@inbox", "/@deleted/x.flac"):
             assert kid.get("/api/browse", params={"path": where}).status_code == 403
+        # Nor can a listener point everyone's scrobbles at a server of their choosing
+        res = kid.put("/api/listenbrainz", json={"url": "http://internal-host:9000"})
+        assert res.status_code == 403
+        assert owner.get("/api/listenbrainz").json()["url"] == "https://api.listenbrainz.org"
+        assert not (tmp_path / "config" / "listenbrainz-server.json").exists()
         # Their own password only
         res = kid.post("/api/auth/password", json={"current_password": "correct horse 1", "new_password": "stolen pw 99"})
         assert res.status_code == 401

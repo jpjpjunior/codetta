@@ -1602,7 +1602,6 @@
   "Only a MusicBrainz release has other images": "Solo un lanzamiento de MusicBrainz tiene otras imágenes",
   "Only a request to scan, sent to your own server when files change.": "Solo una petición de escaneo, enviada a tu propio servidor cuando cambian archivos.",
   "Only albums that were filed can be dismissed": "Solo se pueden descartar álbumes que se archivaron",
-  "Only api.listenbrainz.org": "Solo api.listenbrainz.org",
   "Only differences": "Solo las diferencias",
   "Only files Codetta wrote are ever changed or removed.": "Solo se cambian o eliminan los archivos que escribió Codetta.",
   "Only fill empty": "Solo rellenar vacías",
@@ -4163,6 +4162,20 @@
   "Use a song's cover": "Usar la portada de una canción",
   "Covers in this playlist": "Portadas de esta lista",
   "Use this cover": "Usar esta portada",
-  "Cover changed": "Portada cambiada"
+  "Cover changed": "Portada cambiada",
+  "Only the server's owner can change the ListenBrainz server address.": "Solo el propietario del servidor puede cambiar la dirección del servidor de ListenBrainz.",
+  "The port in the ListenBrainz server address should be a number, like :8080": "El puerto de la dirección del servidor de ListenBrainz debe ser un número, como :8080",
+  "The ListenBrainz server address should look like https://api.listenbrainz.org or http://koito:8080": "La dirección del servidor de ListenBrainz debe ser como https://api.listenbrainz.org o http://koito:8080",
+  "Only http:// and https:// addresses": "Solo direcciones http:// y https://",
+  "Set on the server by CODETTA_LISTENBRAINZ_URL.": "Configurado en el servidor con CODETTA_LISTENBRAINZ_URL.",
+  "Leave it as ListenBrainz, or point it at a ListenBrainz-API server of your own (like Koito) to send everyone's scrobbles there instead.": "Déjala como ListenBrainz, o apúntala a un servidor propio con la API de ListenBrainz (como Koito) para enviar allí los scrobbles de todos.",
+  "Each library can have its own pattern": "Cada biblioteca puede tener su propio patrón",
+  "Leave one empty to use the pattern above. Files stay inside their own library unless its pattern names another library or uses {library}.": "Deja uno vacío para usar el patrón de arriba. Los archivos se quedan en su propia biblioteca salvo que su patrón nombre otra biblioteca o use {library}.",
+  "Using the main pattern": "Usando el patrón principal",
+  "Pattern for {name}": "Patrón para {name}",
+  "A library name can't be empty or contain / or \\.": "El nombre de una biblioteca no puede estar vacío ni contener / o \\.",
+  "Too many libraries.": "Demasiadas bibliotecas.",
+  "That library name is too long.": "Ese nombre de biblioteca es demasiado largo.",
+  "“{name}” isn't one of your libraries.": "«{name}» no es una de tus bibliotecas."
  }
 }

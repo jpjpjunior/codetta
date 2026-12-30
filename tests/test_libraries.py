@@ -348,6 +348,74 @@ def test_file_and_folder_ops_protect_library_roots_and_readonly_mounts(tmp_path,
         assert lib1.is_dir()
 
 
+def test_each_library_can_have_its_own_naming_pattern(tmp_path, monkeypatch):
+    """Issue #77: a pattern of its own per mounted/linked library, while files stay inside it."""
+    music, config = tmp_path / "music", tmp_path / "config"
+    lib1, lib2 = music / "Library One", music / "Library Two"
+    engine = MetadataEngine()
+    for lib, artist, album_dir, album_tag, year in (
+        (lib1, "Ana Lund", "messy_album", "First Light", "2022"),
+        (lib2, "Bo Reyes", "unsorted", "Night Bus", "2023"),
+    ):
+        d = lib / artist / album_dir
+        d.mkdir(parents=True)
+        shutil.copy2(FIXTURES_DIR / "sample.flac", d / "track.flac")
+        engine.update_tags(d / "track.flac", {
+            "title": f"{artist} Song", "artist": artist, "albumartist": artist,
+            "album": album_tag, "tracknumber": "1/1", "discnumber": None, "date": year,
+        })
+
+    real_ismount = os.path.ismount
+    mounts = {os.path.abspath(lib1), os.path.abspath(lib2)}
+    monkeypatch.setattr(os.path, "ismount", lambda p: os.path.abspath(os.fspath(p)) in mounts or real_ismount(p))
+
+    default = "{albumartist|artist}/{album}[ ({year})]/{disctrack} {title}"
+    with TestClient(create_app(Settings(music_dir=music, config_dir=config, auth=False))) as c:
+        settings = c.get("/api/organize/settings").json()
+        assert settings["pattern"] == default
+        assert settings["libraries"] == [{"name": "Library One", "pattern": ""}, {"name": "Library Two", "pattern": ""}]
+
+        saved = c.put("/api/organize/settings", json={"pattern": default, "libraries": {
+            "Library One": "{album}/{track} - {title}",
+            "Library Two": "{albumartist}/{album}/{artist} - {title}",
+        }}).json()
+        assert {x["name"]: x["pattern"] for x in saved["libraries"]} == {
+            "Library One": "{album}/{track} - {title}",
+            "Library Two": "{albumartist}/{album}/{artist} - {title}",
+        }
+
+        one = c.post("/api/organize/preview", json={"folder": "Library One/Ana Lund/messy_album"}).json()
+        assert one["moves"][0]["dst"] == "Library One/First Light/01 - Ana Lund Song.flac"
+        two = c.post("/api/organize/preview", json={"folder": "Library Two/Bo Reyes/unsorted"}).json()
+        assert two["moves"][0]["dst"] == "Library Two/Bo Reyes/Night Bus/Bo Reyes - Bo Reyes Song.flac"
+
+        # A pattern typed in Organize for this one run overrides them all.
+        once = c.post("/api/organize/preview", json={
+            "folder": "Library One/Ana Lund/messy_album", "pattern": "{album}/{title}",
+        }).json()
+        assert once["moves"][0]["dst"] == "Library One/First Light/Ana Lund Song.flac"
+
+        # Saving the main pattern alone keeps the library patterns.
+        kept = c.put("/api/organize/settings", json={"pattern": default}).json()
+        assert {x["name"]: x["pattern"] for x in kept["libraries"]}["Library One"] == "{album}/{track} - {title}"
+
+        # Clearing a library's pattern brings back the main one.
+        cleared = c.put("/api/organize/settings", json={"pattern": default, "libraries": {
+            "Library One": "", "Library Two": "",
+        }}).json()
+        assert all(x["pattern"] == "" for x in cleared["libraries"])
+        one = c.post("/api/organize/preview", json={"folder": "Library One/Ana Lund/messy_album"}).json()
+        assert one["moves"][0]["dst"] == "Library One/Ana Lund/First Light (2022)/01 Ana Lund Song.flac"
+
+        # Bad patterns and names that aren't libraries are refused.
+        assert c.put("/api/organize/settings", json={"pattern": default, "libraries": {"Library One": "{album"}}).status_code == 422
+        bad = c.put("/api/organize/settings", json={"pattern": default, "libraries": {"Elsewhere": "{title}"}})
+        assert bad.status_code == 422 and "isn't one of your libraries" in bad.json()["detail"]
+
+        ex = c.post("/api/organize/example", json={"pattern": "{library}/{albumartist}/{title}", "library": "Library Two"}).json()
+        assert ex["ok"] and ex["single"].startswith("Library Two/")
+
+
 def test_organize_preview_flags_readonly_and_example_includes_library(tmp_path, monkeypatch):
     """Organize preview flags read-only sources/destinations, leading-slash cross-library patterns
     target the named library, and /api/organize/example renders a real writable library for {library}."""
