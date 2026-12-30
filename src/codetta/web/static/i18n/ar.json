@@ -4052,6 +4052,14 @@
   "A library name can't be empty or contain / or \\.": "لا يمكن أن يكون اسم المكتبة فارغًا أو يحتوي على / أو \\.",
   "Too many libraries.": "مكتبات كثيرة جدًا.",
   "That library name is too long.": "اسم المكتبة هذا طويل جدًا.",
-  "“{name}” isn't one of your libraries.": "«{name}» ليست إحدى مكتباتك."
+  "“{name}” isn't one of your libraries.": "«{name}» ليست إحدى مكتباتك.",
+  "Audio": "الصوت",
+  "Hi-Res": "دقة عالية",
+  "Lossless": "بلا فقدان",
+  "Lossy": "مضغوط",
+  "Folder image": "صورة المجلد",
+  "Yes": "نعم",
+  "No": "لا",
+  "mixed": "مختلط"
  }
 }

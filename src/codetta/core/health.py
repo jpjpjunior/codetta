@@ -559,20 +559,52 @@ def album_summary(album: Album, has_folder_image: Callable[[str], bool] | None =
     """What the duplicate-album choice shows and weighs, worked out while the album is still whole."""
     tracks = [t for _, t in album.tracks if not t.get("error")]
     q = audio_quality.album_quality([audio_quality.quality(t) for t in tracks])
-    has_art = any(t.get("art") for t in tracks) or (bool(has_folder_image(album.folder)) if has_folder_image else False)
+    arts = [t.get("art") for t in tracks if t.get("art")]
+    has_art = bool(arts) or (bool(has_folder_image(album.folder)) if has_folder_image else False)
+    best_art = max(
+        arts,
+        key=lambda a: (max(a.get("width") or 0, a.get("height") or 0), (a.get("width") or 0) * (a.get("height") or 0)),
+        default=None,
+    )
+    w, h_ = (best_art.get("width") or 0, best_art.get("height") or 0) if best_art else (0, 0)
+    cover_px = f"{w}×{h_}" if w and h_ else ""
+    cover_dim = max(w, h_)
     matched = (any(p in matched_paths for p, _ in album.tracks)
                or any(_first(t.get("tags") or {}, k) for t in tracks for k in MB_RELEASE_KEYS))
-    return {"songs": len(album.tracks), "q": q, "art": has_art, "matched": matched,
-            "ntags": max((t.get("ntags") or 0 for t in tracks), default=0)}
+    gains = [_first(t.get("tags") or {}, "replaygain_album_gain") for t in tracks]
+    non_empty_gains = [g for g in gains if g]
+    album_gain = Counter(non_empty_gains).most_common(1)[0][0] if non_empty_gains else ""
+    gain_mixed = bool(non_empty_gains) and len({_gain(g) for g in gains}) > 1
+    duration = round(sum(float(t.get("duration") or 0) for t in tracks))
+    year = (album.common("date") or "")[:4]
+    return {
+        "songs": len(album.tracks), "q": q, "art": has_art, "cover_px": cover_px, "cover_dim": cover_dim,
+        "matched": matched, "ntags": max((t.get("ntags") or 0 for t in tracks), default=0),
+        "duration": duration, "album_gain": album_gain, "gain_mixed": gain_mixed, "year": year,
+    }
 
 
 def _album_choice(album: Album) -> dict:
     s = album.__dict__.get("summary") or album_summary(album)
     q = s["q"]
-    return {"path": album.folder, "name": album.folder.rsplit("/", 1)[-1],
-            "quality": (q or {}).get("detail") or (q or {}).get("label") or "",
-            "songs": s["songs"], "matched": s["matched"], "cover": s["art"],
-            "rank": _copy_rank(q, s["art"], s["matched"], s["ntags"], s["songs"])}
+    return {
+        "path": album.folder,
+        "name": album.folder.rsplit("/", 1)[-1],
+        "quality": (q or {}).get("detail") or (q or {}).get("label") or "",
+        "tier": (q or {}).get("tier") or "",
+        "mixed": bool((q or {}).get("mixed")),
+        "songs": s["songs"],
+        "duration": s.get("duration") or 0,
+        "year": s.get("year") or "",
+        "album_gain": s.get("album_gain") or "",
+        "gain_mixed": bool(s.get("gain_mixed")),
+        "matched": s["matched"],
+        "cover": s["art"],
+        "cover_px": s.get("cover_px") or "",
+        "cover_dim": s.get("cover_dim") or 0,
+        "ntags": s["ntags"],
+        "rank": _copy_rank(q, s["art"], s["matched"], s["ntags"], s["songs"]),
+    }
 
 
 # Only what the checks read is kept per track while an album is being checked.

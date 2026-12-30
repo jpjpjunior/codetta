@@ -4051,6 +4051,14 @@
   "A library name can't be empty or contain / or \\.": "El nombre de una biblioteca no puede estar vacío ni contener / o \\.",
   "Too many libraries.": "Demasiadas bibliotecas.",
   "That library name is too long.": "Ese nombre de biblioteca es demasiado largo.",
-  "“{name}” isn't one of your libraries.": "«{name}» no es una de tus bibliotecas."
+  "“{name}” isn't one of your libraries.": "«{name}» no es una de tus bibliotecas.",
+  "Audio": "Audio",
+  "Hi-Res": "Alta resolución",
+  "Lossless": "Sin pérdida",
+  "Lossy": "Con pérdida",
+  "Folder image": "Imagen de la carpeta",
+  "Yes": "Sí",
+  "No": "No",
+  "mixed": "mezclado"
  }
 }
