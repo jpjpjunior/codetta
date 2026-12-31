@@ -57,6 +57,10 @@
    "نوع موسيقي",
    "أنواع موسيقية"
   ],
+  "label": [
+   "شركة تسجيل",
+   "شركات تسجيل"
+  ],
   "issue": [
    "مشكلة",
    "مشكلات"
@@ -4105,6 +4109,10 @@
   "Hi-Res lossless file": "ملف بلا فقدان عالي الدقة",
   "Lossless file": "ملف بلا فقدان",
   "Lossy file": "ملف مضغوط",
-  "Adjust stream quality, ReplayGain, and equalizer in Settings → Listening.": "اضبط جودة البث وReplayGain والمعادل في الإعدادات ← الاستماع."
+  "Adjust stream quality, ReplayGain, and equalizer in Settings → Listening.": "اضبط جودة البث وReplayGain والمعادل في الإعدادات ← الاستماع.",
+  "Labels": "شركات التسجيل",
+  "Filter by role": "تصفية حسب الدور",
+  "No record labels in your tags yet.": "لا توجد شركات تسجيل في وسومك بعد.",
+  "Everything in your library with this credit": "كل ما في مكتبتك بهذا الدور"
  }
 }

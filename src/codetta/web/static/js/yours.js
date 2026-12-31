@@ -3,7 +3,7 @@
 // see (kept by the server in listening.sqlite3); nothing here changes your files.
 // Part of Codetta's page; app.js is the entry point (see the note at its top).
 
-import { $, ask, dragScroll, drawInBatches, fitCover, h, icon, lookingFor, ownShape, setKids } from "./dom.js";
+import { $, ask, closeDialog, dragScroll, drawInBatches, fitCover, h, icon, lookingFor, ownShape, setKids } from "./dom.js";
 import { openCoverView } from "./coverview.js";
 import { openBooklet } from "./booklet.js";
 import { animate, animateLater } from "./motion.js";
@@ -26,18 +26,29 @@ import { openMixMaker } from "./mixmaker.js";
 import { openSmartEditor } from "./smartlists.js";
 import { wrappedCard } from "./wrapped.js";
 
-export const yoursKey = (view = "", id = "") => YOURS + (["playlist", "genre", "album", "mix", "era"].includes(view) ? `${view}:${id}` : view);
+const CREDIT_ROLE_SET = new Set(["composer", "lyricist", "producer", "engineer", "mixer", "arranger", "remixer", "conductor", "djmixer"]);
+
+export const yoursKey = (view = "", id = "", role = "") => YOURS + (
+  view === "credit" ? `credit:${role ? `${role}:` : ""}${id}`
+    : ["playlist", "genre", "album", "mix", "era", "label"].includes(view) ? `${view}:${id}` : view
+);
 const parse = (key) => {
   const at = key.indexOf(":"); // a genre's name may have ":" in it: only the first one separates
   const view = at < 0 ? key.slice(1) : key.slice(1, at);
   const rest = at < 0 ? "" : key.slice(at + 1);
-  return { view, id: Number(rest) || 0, genre: rest, album: rest };
+  let credit = rest, role = "";
+  if (view === "credit") {
+    const colon = rest.indexOf(":");
+    const maybeRole = colon > 0 ? rest.slice(0, colon) : "";
+    if (CREDIT_ROLE_SET.has(maybeRole)) { role = maybeRole; credit = rest.slice(colon + 1); }
+  }
+  return { view, id: Number(rest) || 0, genre: rest, album: rest, label: rest, credit, role };
 };
 const crumbs = () => [{ name: "Library", path: "" }, { name: "Home", path: YOURS, ui: true }]; // a function: YOURS isn't there yet while modules load
 
 /** The folder-shaped answer browse.js shows for a Your music "path". */
 export async function fetchYours(path) {
-  const { view, id, genre, album } = parse(path);
+  const { view, id, genre, album, label, credit, role } = parse(path);
   if (!view) {
     sendTimezone();
     const d = await api("GET", "/api/yours");
@@ -56,6 +67,8 @@ export async function fetchYours(path) {
   }
   const extra = view === "playlist" ? `&id=${id}` : view === "genre" ? `&genre=${encodeURIComponent(genre)}`
     : view === "era" ? `&era=${encodeURIComponent(album)}`
+    : view === "label" ? `&label=${encodeURIComponent(label)}`
+    : view === "credit" ? `&credit=${encodeURIComponent(credit)}${role ? `&role=${encodeURIComponent(role)}` : ""}`
     : view === "album" || view === "mix" ? `&album=${encodeURIComponent(album)}`
     : view === "albums" || view === "songs" ? `&sort=${listSort(view).by}&turned=${listSort(view).turned}` : ""; // sorted by the server: Songs can have more than the page shows
   const d = await api("GET", `/api/yours?view=${encodeURIComponent(view)}${extra}`);
@@ -87,6 +100,20 @@ export async function fetchYours(path) {
     return { path, name: d.name, breadcrumbs: [...crumbs(), { name: "Stats", path: yoursKey("stats"), ui: true }, { name: d.name, path }],
       folders: [], tracks: d.tracks, skipped: 0,
       yours: { view, era: d.era, albums: d.albums, plays: d.plays, starred: d.starred, total: d.total } };
+  }
+  if (view === "labels") {
+    return { path, name: d.name, breadcrumbs: [...crumbs(), { name: d.name, path, ui: true }], folders: [], tracks: [], skipped: 0,
+      yours: { view, labels: d.labels } };
+  }
+  if (view === "label") {
+    const all = yoursKey("labels");
+    return { path, name: d.name, breadcrumbs: [...crumbs(), { name: "Labels", path: all, ui: true }, { name: d.name, path }], folders: [],
+      tracks: d.tracks, skipped: 0, yours: { view, label: d.name, albums: d.albums, plays: d.plays, starred: d.starred, total: d.total } };
+  }
+  if (view === "credit") {
+    return { path, name: d.name, breadcrumbs: [...crumbs(), { name: d.name, path }], folders: [],
+      tracks: d.tracks, skipped: 0, yours: { view, credit: d.name, role: d.role || "", roles: d.roles || [], albums: d.albums,
+        plays: d.plays, starred: d.starred, total: d.total } };
   }
   return { path, name: d.name, breadcrumbs: [...crumbs(), { name: d.name, path, ui: view !== "playlist" }], folders: [], tracks: d.tracks, skipped: 0,
     yours: { view, id, plays: d.plays, starred: d.starred, total: d.total, albums: d.albums || [], artists: d.artists || [],
@@ -190,19 +217,75 @@ function albumTags(a) {
     chips.map((c) => { c.setAttribute("role", "listitem"); return c; }))) : null;
 }
 
-const CREDIT_ROLES = [["composer", "Written by"], ["lyricist", "Lyrics by"], ["producer", "Produced by"], ["engineer", "Engineered by"],
+const CREDIT_ROLES = [["producer", "Produced by"], ["composer", "Written by"], ["lyricist", "Lyrics by"], ["engineer", "Engineered by"],
   ["mixer", "Mixed by"], ["arranger", "Arranged by"], ["remixer", "Remixed by"], ["conductor", "Conducted by"], ["djmixer", "DJ mix by"]];
 
-/** Who made a song, from its tags: the artists, then each credit that's filled in. */
+function creditLinks(names, kind, { inDialog = false } = {}) {
+  return names.flatMap((name, i) => {
+    const dest = kind === "artist" ? SEARCH_KEY(name) : kind === "label" ? yoursKey("label", name) : yoursKey("credit", name);
+    const link = h("a", {
+      class: "credit-link",
+      href: hashFor(dest),
+      dir: "auto",
+      translate: "no",
+      title: kind === "label" ? tr("Everything in your library from this label") : tr("Everything in your library with this credit"),
+      onclick: inDialog ? (e) => { e.preventDefault(); closeDialog($("#confirm-dialog")); navigate(dest); } : null,
+    }, name);
+    return i ? [", ", link] : [link];
+  });
+}
+
+/** Who made a song, from its tags: the artists, then each credit that's filled in (each clickable). */
 export function openCredits(t) {
   const all = (key) => [...new Set((t.tags?.[key] || []).flatMap((v) => String(v).split(";")).map((v) => v.trim()).filter(Boolean))];
-  const rows = [["Performed by", all("artists").length ? all("artists") : all("artist")],
-    ...CREDIT_ROLES.map(([key, label]) => [label, all(key)]), ["Record label", all("label")]].filter(([, names]) => names.length);
-  const credited = rows.some(([label]) => label !== "Performed by" && label !== "Record label");
+  const labels = all("label").filter((name) => !/^\[.*\]$/.test(name));
+  const rows = [
+    ["Performed by", all("artists").length ? all("artists") : all("artist"), "artist"],
+    ...CREDIT_ROLES.map(([key, label]) => [label, all(key), "credit"]),
+    ["Record label", labels, "label"],
+  ].filter(([, names]) => names.length);
+  const credited = rows.some(([, , kind]) => kind === "credit");
   ask({ title: first(t, "title") || t.name, confirmLabel: "Done", cancelLabel: null, cls: "credits-dialog",
     details: h("div", {},
-      h("dl", { class: "credits" }, rows.flatMap(([label, names]) => [h("dt", {}, label), h("dd", { dir: "auto", translate: "no" }, names.join(", "))])),
+      h("dl", { class: "credits" }, rows.flatMap(([label, names, kind]) => [
+        h("dt", {}, label),
+        h("dd", { dir: "auto" }, ...creditLinks(names, kind, { inDialog: true })),
+      ])),
       credited ? null : h("p", { class: "hint" }, "No more credits in this song's tags yet. Matching its album on MusicBrainz fills in who wrote and produced it.")) });
+}
+
+/** Album-level credits fold: aggregates producers, writers, engineers, mixers, etc. across tracks with clickable links. */
+function albumCreditsFold(tracks) {
+  const rows = [];
+  for (const [key, label] of CREDIT_ROLES) {
+    const counts = new Map();
+    const display = new Map();
+    for (const t of tracks || []) {
+      for (const raw of (t.tags?.[key] || [])) {
+        for (const part of String(raw).split(";")) {
+          const name = part.trim();
+          if (!name) continue;
+          const k = fold(name);
+          counts.set(k, (counts.get(k) || 0) + 1);
+          if (!display.has(k)) display.set(k, name);
+        }
+      }
+    }
+    if (counts.size) {
+      const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => display.get(k));
+      rows.push([label, sorted]);
+    }
+  }
+  if (!rows.length) return null;
+  const preview = [...new Set(rows.flatMap(([, names]) => names))].slice(0, 3).join(", ");
+  return h("details", { class: "album-credits" },
+    h("summary", {},
+      h("span", { class: "album-credits-title" }, "Credits"),
+      h("span", { class: "album-credits-preview", dir: "auto", translate: "no" }, preview)),
+    h("dl", { class: "credits" }, rows.flatMap(([label, names]) => [
+      h("dt", {}, label),
+      h("dd", { dir: "auto" }, ...creditLinks(names, "credit")),
+    ])));
 }
 
 /** An album's own page: cover, title, artist, date · songs · length, its badge, its label and tags, then Play and Shuffle. */
@@ -266,7 +349,7 @@ function albumHead(f) {
         a.artist ? artistButton(a.artist, albumCredits(a.artist, f.tracks), { pictures: true, faces: albumCredits(a.artist, f.tracks).slice(1), plain: true }) : ""),
       h("p", { class: "yours-album-meta" }, [(facts.date && longDate(facts.date)) || a.year, plural(a.songs, "song"), mins ? fmtMinutes(mins) : ""].filter(Boolean).join("\u00a0· "),
         qualityBadge(a.quality, { album: true })),
-      labels.length ? h("p", { class: "yours-album-label" }, labels.map((name, i) => [i ? ", " : "", h("a", { href: hashFor(SEARCH + `label:"${name}"`),
+      labels.length ? h("p", { class: "yours-album-label" }, labels.map((name, i) => [i ? ", " : "", h("a", { href: hashFor(yoursKey("label", name)),
         translate: "no", dir: "auto", title: tr("Everything in your library from this label") }, name)])) : null,
       albumTags(a),
       h("div", { class: "yours-album-actions" },
@@ -274,6 +357,7 @@ function albumHead(f) {
         h("button", { class: "btn", type: "button", disabled: f.tracks.length < 2, onclick: () => playAll(f.tracks, true) }, icon("shuffle"), "Shuffle"),
         albumBookletButton(a),
         a.folder != null ? h("a", { class: "btn show-in-lib", href: hashFor(a.folder), title: "Open the album's folder, to edit its tags" }, icon("folder"), "Show in Library") : null),
+      albumCreditsFold(f.tracks),
       a.folder != null ? albumBio(a.folder) : null));
 }
 
@@ -541,6 +625,37 @@ export function yoursHead(f) {
       n ? h("div", { class: "yours-tools" },
         h("button", { class: "btn primary", type: "button", onclick: () => playAll(f.tracks, { shuffle: false }) }, icon("play"), "Play"),
         n > 1 ? h("button", { class: "btn", type: "button", onclick: () => playAll(f.tracks, { shuffle: true }) }, icon("shuffle"), "Shuffle") : null) : null);
+  }
+  if (y.view === "labels") {
+    const n = y.labels.length;
+    return h("div", { class: "yours-head" },
+      h("div", { class: "yours-title-row" }, h("h1", {}, f.name), n ? viewToggle("labels") : null),
+      h("p", {}, n ? plural(n, "label") : "No record labels in your tags yet."));
+  }
+  if (y.view === "label") {
+    const n = f.tracks.length;
+    const songs = y.total > n ? `The first ${n.toLocaleString()} of ${y.total.toLocaleString()} songs` : plural(n, "song");
+    return h("div", { class: "yours-head" }, h("h1", { dir: "auto", translate: "no" }, f.name),
+      h("p", {}, y.albums.length ? `${plural(y.albums.length, "album")} · ${songs}` : songs),
+      n ? h("div", { class: "yours-tools" },
+        h("button", { class: "btn primary", type: "button", onclick: () => playAll(f.tracks) }, icon("play"), "Play"),
+        n > 1 ? h("button", { class: "btn", type: "button", onclick: () => playAll(f.tracks, true) }, icon("shuffle"), "Shuffle") : null) : null);
+  }
+  if (y.view === "credit") {
+    const n = f.tracks.length;
+    const songs = y.total > n ? `The first ${n.toLocaleString()} of ${y.total.toLocaleString()} songs` : plural(n, "song");
+    const roles = y.roles || [];
+    const roleChips = roles.length > 1 ? h("div", { class: "credit-roles", role: "group", "aria-label": "Filter by role" },
+      h("a", { class: `health-chip${!y.role ? " on" : ""}`, href: hashFor(yoursKey("credit", y.credit)) }, "All"),
+      ...roles.map((r) => h("a", { class: `health-chip${y.role === r.role ? " on" : ""}`, href: hashFor(yoursKey("credit", y.credit, r.role)) },
+        tr(r.label), h("span", {}, String(r.songs)))))
+      : roles.length === 1 ? h("p", { class: "credit-single-role" }, tr(roles[0].label)) : null;
+    return h("div", { class: "yours-head" }, h("h1", { dir: "auto", translate: "no" }, f.name),
+      h("p", {}, y.albums.length ? `${plural(y.albums.length, "album")} · ${songs}` : songs),
+      roleChips,
+      n ? h("div", { class: "yours-tools" },
+        h("button", { class: "btn primary", type: "button", onclick: () => playAll(f.tracks) }, icon("play"), "Play"),
+        n > 1 ? h("button", { class: "btn", type: "button", onclick: () => playAll(f.tracks, true) }, icon("shuffle"), "Shuffle") : null) : null);
   }
   if (y.view === "albums" || y.view === "songs") {
     const n = y.view === "albums" ? y.albums.length : f.tracks.length;
@@ -1076,6 +1191,40 @@ function playedSection(y) {
       : h("div", { class: "yours-strip" }, songs.map((t) => songRow(t, songs))));
 }
 
+const labelRow = (l) => {
+  const cover = (l.covers || [])[0];
+  return h("a", { class: "yours-row", href: hashFor(yoursKey("label", l.name)), "data-path": yoursKey("label", l.name) },
+    h("span", { class: "yours-thumb genre-thumb", "data-tone": String(l.tone ?? 3) },
+      cover ? h("img", { src: `/api/art?path=${encodeURIComponent(cover.path)}${cover.hash ? `&v=${cover.hash}` : ""}&size=${TILE}`,
+        alt: "", loading: "lazy", decoding: "async", onerror: (e) => e.currentTarget.replaceWith(icon("disc")) }) : icon("disc")),
+    h("span", { class: "yours-row-text" }, h("span", { class: "yours-row-name", dir: "auto", translate: "no" }, l.name),
+      h("span", { class: "yours-row-meta" }, l.albums ? `${plural(l.albums, "album")} · ${plural(l.songs, "song")}` : plural(l.songs, "song"))));
+};
+
+const labelCard = (l) => {
+  const cover = (l.covers || [])[0];
+  return h("a", { class: "folder yours-card yours-genre yours-label", href: hashFor(yoursKey("label", l.name)),
+    "data-path": yoursKey("label", l.name), title: l.name },
+    h("span", { class: "folder-cover genre-tile", "data-tone": String(l.tone ?? 3) },
+      h("span", { class: "genre-name", dir: "auto", translate: "no" }, l.name),
+      cover ? h("img", { class: "genre-art", src: `/api/art?path=${encodeURIComponent(cover.path)}${cover.hash ? `&v=${cover.hash}` : ""}&size=${TILE}`,
+        alt: "", loading: "lazy", decoding: "async", onerror: (e) => e.currentTarget.remove() }) : null),
+    h("span", { class: "folder-text" },
+      h("span", { class: "folder-meta" }, l.albums ? `${plural(l.albums, "album")} · ${plural(l.songs, "song")}` : plural(l.songs, "song"))));
+};
+
+function labelSection(count, items) {
+  if (!count) return null;
+  return h("section", { class: "yours-sec" },
+    h("div", { class: "yours-sec-head" },
+      h("h2", {}, "Labels"),
+      h("span", { class: "yours-sec-count" }, plural(count, "label")),
+      h("span", { class: "spacer" }),
+      h("a", { class: "yours-all", href: hashFor(yoursKey("labels")) }, "See all"),
+      viewToggle("labels")),
+    shelfOf("labels", items.slice(0, 12), labelCard, labelRow, { rows: 6 }));
+}
+
 /** Albums, or songs as cards: the "See all" pages (songs as a list are ordinary track rows). */
 export function renderYoursLibrary(f) {
   const y = f.yours;
@@ -1087,6 +1236,15 @@ export function renderYoursLibrary(f) {
     drawInBatches(els.folders, genres, genreCard);
     const { by, reversed } = genreSort();
     scrubber(!q && by === "az" && !reversed ? genres.map((g) => ({ path: yoursKey("genre", g.name), name: g.name })) : null);
+    return;
+  }
+  if (y.view === "labels") {
+    const q = fold(state.filter);
+    const labels = q ? y.labels.filter((l) => fold(l.name).includes(q)) : y.labels;
+    const grid = yoursView("labels") === "grid";
+    els.folders.classList.toggle("yours-grid", grid);
+    els.folders.classList.toggle("yours-list", !grid);
+    drawInBatches(els.folders, labels, grid ? labelCard : labelRow);
     return;
   }
   if (y.view === "albums") {
@@ -1134,6 +1292,7 @@ export function renderYoursBody(f) {
     section("albums", "Albums", y.albums || 0, y.recent_albums || [], y.updated_albums || y.recent_albums || [], NO_ALBUMS),
     section("songs", "Songs", y.songs || 0, y.recent_songs || [], y.updated_songs || y.recent_songs || [], NO_SONGS),
     genreSection(y.genres || 0, y.top_genres || []),
+    labelSection(y.labels || 0, y.top_labels || []),
     h("div", { class: "yours-pl-head" }, h("h2", {}, "Playlists"),
       h("span", { class: "yours-pl-actions" },
         h("button", { class: "btn small", type: "button", "aria-haspopup": "menu",

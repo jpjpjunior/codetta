@@ -57,6 +57,10 @@
    "género",
    "géneros"
   ],
+  "label": [
+   "sello",
+   "sellos"
+  ],
   "issue": [
    "problema",
    "problemas"
@@ -4223,6 +4227,10 @@
   "Hi-Res lossless file": "Archivo sin pérdida Hi-Res",
   "Lossless file": "Archivo sin pérdida",
   "Lossy file": "Archivo con pérdida",
-  "Adjust stream quality, ReplayGain, and equalizer in Settings → Listening.": "Ajusta la calidad de transmisión, ReplayGain y el ecualizador en Ajustes → Escucha."
+  "Adjust stream quality, ReplayGain, and equalizer in Settings → Listening.": "Ajusta la calidad de transmisión, ReplayGain y el ecualizador en Ajustes → Escucha.",
+  "Labels": "Sellos",
+  "Filter by role": "Filtrar por rol",
+  "No record labels in your tags yet.": "Todavía no hay sellos discográficos en tus etiquetas.",
+  "Everything in your library with this credit": "Todo en tu biblioteca con este crédito"
  }
 }

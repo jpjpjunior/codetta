@@ -79,6 +79,7 @@ def tagged_library(cat) -> dict:
         "recent_songs": [song_out(s) for s in heapq.nlargest(PREVIEW, songs, key=lambda s: s.added)],
         "updated_songs": [song_out(s) for s in heapq.nlargest(PREVIEW, songs, key=lambda s: s.mtime)],
         **_genres(albums, songs),
+        **_labels(albums, songs),
     }
 
 
@@ -86,7 +87,7 @@ def _in_order(items: list, key, reverse: bool) -> list:
     """``items`` by ``key``, and those without one (None) last, whichever way round. Equals keep their order."""
     keyed = [(key(x), x) for x in items]
     have = sorted((kx for kx in keyed if kx[0] is not None), key=lambda kx: kx[0], reverse=reverse)
-    return [x for _k, x in have] + [x for k, x in keyed if k is None]
+    return [x for _k, x in have] + [x for _k, x in keyed if k is None]
 
 
 def _released(date: str, year: int | None) -> str | None:
@@ -165,6 +166,109 @@ def _genres(albums: list[dict], songs: list) -> dict:
     for i, g in enumerate(genres):
         g["tone"] = i % 10  # the page's colour for it: neighbours always differ
     return {"genres": genres, "genre_songs": songs_of, "genre_albums": albums_of}
+
+
+CREDIT_ROLES: tuple[tuple[str, str], ...] = (
+    ("producer", "Produced by"),
+    ("composer", "Written by"),
+    ("lyricist", "Lyrics by"),
+    ("engineer", "Engineered by"),
+    ("mixer", "Mixed by"),
+    ("arranger", "Arranged by"),
+    ("remixer", "Remixed by"),
+    ("conductor", "Conducted by"),
+    ("djmixer", "DJ mix by"),
+)
+CREDIT_ROLE_LABELS = dict(CREDIT_ROLES)
+
+
+def _split_semis(values) -> list[str]:
+    raw = values if isinstance(values, list) else [values]
+    out: list[str] = []
+    for v in raw:
+        if not v:
+            continue
+        for part in str(v).split(";"):
+            s = part.strip()
+            if s:
+                out.append(s)
+    return out
+
+
+def _labels(albums: list[dict], songs: list) -> dict:
+    """Record labels across tagged songs/albums, ignoring MusicBrainz's '[no label]' placeholder."""
+    from codetta.core.subsonic import sfold
+
+    by_id = {a["id"]: a for a in albums}
+    groups: dict[str, dict] = {}
+    for s in songs:
+        tags = s.track.get("tags") or {}
+        vals = _split_semis(tags.get("label") or [])
+        for raw in vals:
+            if raw.startswith("[") and raw.endswith("]"):
+                continue
+            key = sfold(raw)
+            if not key:
+                continue
+            grp = groups.setdefault(key, {"spellings": Counter(), "songs": [], "albums": Counter(), "seen": set()})
+            grp["spellings"][raw] += 1
+            if s.path in grp["seen"]:
+                continue
+            grp["seen"].add(s.path)
+            grp["songs"].append(s)
+            if s.album_id in by_id:
+                grp["albums"][s.album_id] += 1
+    labels, songs_of, albums_of = [], {}, {}
+    for key, grp in groups.items():
+        name = grp["spellings"].most_common(1)[0][0]
+        on = [by_id[aid] for aid, _ in grp["albums"].most_common()]
+        covers = [a["cover"] for a in on if a["cover"]][:4]
+        labels.append({"name": name, "key": key, "songs": len(grp["songs"]), "albums": len(on), "covers": covers})
+        songs_of[key] = grp["songs"]
+        albums_of[key] = sorted(on, key=lambda a: (sfold(a["artist"]), a["year"] or 0, sfold(a["name"])))
+    labels.sort(key=lambda x: (-x["albums"], -x["songs"], sfold(x["name"])))
+    for i, item in enumerate(labels):
+        item["tone"] = (i + 3) % 10
+    return {"labels": labels, "label_songs": songs_of, "label_albums": albums_of}
+
+
+def _credit_lookup(lib: dict, name: str, role: str = "") -> dict | None:
+    """Find every album and song crediting ``name`` (across all credit roles, optionally filtered to ``role``)."""
+    from codetta.core.subsonic import sfold
+
+    want = sfold(name.strip())
+    if not want:
+        return None
+    by_id = {a["id"]: a for a in lib["albums"]}
+    spellings: Counter[str] = Counter()
+    role_counts: Counter[str] = Counter()
+    matched_songs: list = []
+    matched_albums: dict[str, dict] = {}
+    for s in lib["songs"]:
+        tags = s.track.get("tags") or {}
+        hit_roles: list[str] = []
+        for rk, _ in CREDIT_ROLES:
+            for val in _split_semis(tags.get(rk) or []):
+                if sfold(val) == want:
+                    spellings[val] += 1
+                    if rk not in hit_roles:
+                        hit_roles.append(rk)
+        if not hit_roles:
+            continue
+        for rk in hit_roles:
+            role_counts[rk] += 1
+        if role and role not in hit_roles:
+            continue
+        matched_songs.append(s)
+        if s.album_id in by_id and s.album_id not in matched_albums:
+            matched_albums[s.album_id] = by_id[s.album_id]
+    if not spellings:
+        return None
+    canonical = spellings.most_common(1)[0][0]
+    roles = [{"role": rk, "label": CREDIT_ROLE_LABELS[rk], "songs": c}
+             for rk, c in sorted(role_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    albums = sorted(matched_albums.values(), key=lambda a: (sfold(a["artist"]), a["year"] or 0, sfold(a["name"])))
+    return {"name": canonical, "role": role, "roles": roles, "albums": albums, "songs": matched_songs}
 
 
 def song_out(s) -> dict:
@@ -555,6 +659,7 @@ def register(app, shared) -> None:
             cat = shared.music_catalog.get()
         except Exception:  # noqa: BLE001 - Your music still shows lists and playlists
             return {"albums": [], "songs": [], "genres": [], "genre_songs": {}, "genre_albums": {},
+                    "labels": [], "label_songs": {}, "label_albums": {},
                     "recent_albums": [], "updated_albums": [], "recent_songs": [], "updated_songs": []}
         if memo.get("cat") is not cat.key:
             memo["cat"], memo["lib"] = cat.key, tagged_library(cat)
@@ -1255,9 +1360,12 @@ def register(app, shared) -> None:
               view: str = Query("", max_length=20), id: int = Query(0, ge=0),
               genre: str = Query("", max_length=300), album: str = Query("", max_length=2000),
               era: str = Query("", max_length=20),
+              label: str = Query("", max_length=300), credit: str = Query("", max_length=300),
+              role: str = Query("", max_length=30),
               sort: Literal["artist", "title", "added", "released", "played"] = "artist", turned: bool = False):
         """Your music: the overview (counts and playlists), or one list as tracks: "starred",
         "most" (played), "recent" (played), "playlist" (``id``), "genres", one "genre" (``genre``),
+        "labels", one "label" (``label``), one "credit" (``credit``, optional ``role``),
         one "era" (``era``, a decade like "1990s" or a year like "2023"), or one "album" (``album``, its ID):
         its songs in order, with audio quality badges.
         "albums" and "songs" come sorted by ``sort`` (``turned``: the other way round)."""
@@ -1297,7 +1405,7 @@ def register(app, shared) -> None:
             return {**mix_summary(m, cat), "tracks": tracks,
                     "total": len(have), "plays": {t["path"]: songs[t["path"]].plays for t in tracks if t["path"] in songs},
                     "starred": [t["path"] for t in tracks if t["path"] in songs and songs[t["path"]].starred]}
-        if view in ("", "songs", "genres", "genre", "era"):
+        if view in ("", "songs", "genres", "genre", "era", "labels", "label", "credit"):
             lib = library_now()
             if view == "":
                 # Recently added: when files arrived (a tag edit doesn't count). Recently updated: last changed.
@@ -1310,6 +1418,8 @@ def register(app, shared) -> None:
                         "updated_songs": lib["updated_songs"],
                         # every genre (one cover each), so the page can sort them any way and show the first few
                         "genres": len(lib["genres"]), "top_genres": genres_with_plays(lib, covers=1),
+                        "labels": len(lib["labels"]),
+                        "top_labels": [{**x, "covers": x["covers"][:1]} for x in lib["labels"][:24]],
                         "mixes": mixes_for_page(), "make_mix": make_mix_room(),
                         "wrapped": wrapped_teaser()}
             if view == "genres":
@@ -1346,6 +1456,32 @@ def register(app, shared) -> None:
                 return {"name": match["name"], "spellings": match["spellings"],
                         "albums": lib["genre_albums"][key], "tracks": [song_out(s) for s in shown],
                         "total": len(found), "plays": {s.path: songs[s.path].plays for s in shown if s.path in songs},
+                        "starred": [s.path for s in shown if s.path in songs and songs[s.path].starred]}
+            if view == "labels":
+                return {"name": "Labels", "labels": lib["labels"], "tracks": []}
+            if view == "label":
+                from codetta.core.subsonic import sfold
+                key = sfold(label)
+                match = next((x for x in lib["labels"] if x["key"] == key), None)
+                if match is None:
+                    raise HTTPException(404, "No music from that label any more")
+                found = lib["label_songs"][key]
+                shown = found[:SONGS_MAX]
+                return {"name": match["name"], "label": match["name"],
+                        "albums": lib["label_albums"][key], "tracks": [song_out(s) for s in shown],
+                        "total": len(found), "plays": {s.path: songs[s.path].plays for s in shown if s.path in songs},
+                        "starred": [s.path for s in shown if s.path in songs and songs[s.path].starred]}
+            if view == "credit":
+                clean_role = role.strip().lower()
+                if clean_role and clean_role not in CREDIT_ROLE_LABELS:
+                    raise HTTPException(422, "Unknown credit role")
+                found = _credit_lookup(lib, credit, clean_role)
+                if found is None:
+                    raise HTTPException(404, "No songs with that credit")
+                shown = found["songs"][:SONGS_MAX]
+                return {"name": found["name"], "credit": found["name"], "role": found["role"], "roles": found["roles"],
+                        "albums": found["albums"], "tracks": [song_out(s) for s in shown],
+                        "total": len(found["songs"]), "plays": {s.path: songs[s.path].plays for s in shown if s.path in songs},
                         "starred": [s.path for s in shown if s.path in songs and songs[s.path].starred]}
             shown = sort_songs(lib["songs"], sort, turned, shared.music_catalog.get(), counts())[:SONGS_MAX] if lib["songs"] else []
             return {"name": "Songs", "tracks": [song_out(s) for s in shown], "total": len(lib["songs"]),

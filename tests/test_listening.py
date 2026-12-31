@@ -496,3 +496,69 @@ def test_marks_cache_survives_queue_saves_and_plays_client_index(tmp_path):
 
     plan = " ".join(str(r[-1]) for r in store.db.execute("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM plays WHERE client = 'Codetta'"))
     assert "plays_client" in plan
+
+
+def test_labels_and_credits_explorer(tmp_path):
+    import shutil
+    from fastapi.testclient import TestClient
+    from codetta.core.engine import MetadataEngine
+    from codetta.web.app import Settings, create_app
+    from tests.conftest import FIXTURES_DIR
+
+    music = tmp_path / "music"
+    eng = MetadataEngine()
+    a1 = music / "Radiohead" / "OK Computer"
+    a2 = music / "Beck" / "Sea Change"
+    a3 = music / "Indie" / "Demo"
+    for d in (a1, a2, a3):
+        d.mkdir(parents=True)
+    shutil.copy2(FIXTURES_DIR / "sample.flac", a1 / "01.flac")
+    eng.update_tags(a1 / "01.flac", {
+        "title": "Airbag", "artist": "Radiohead", "albumartist": "Radiohead", "album": "OK Computer",
+        "label": "Parlophone", "producer": "Nigel Godrich", "engineer": "Nigel Godrich", "composer": "Thom Yorke",
+    })
+    shutil.copy2(FIXTURES_DIR / "sample.flac", a2 / "01.flac")
+    eng.update_tags(a2 / "01.flac", {
+        "title": "The Golden Age", "artist": "Beck", "albumartist": "Beck", "album": "Sea Change",
+        "label": "Geffen Records", "producer": "Nigel Godrich", "mixer": "Nigel Godrich",
+    })
+    shutil.copy2(FIXTURES_DIR / "sample.flac", a3 / "01.flac")
+    eng.update_tags(a3 / "01.flac", {
+        "title": "Sketch", "artist": "Indie", "albumartist": "Indie", "album": "Demo",
+        "label": "[no label]",  # MusicBrainz placeholder should be ignored
+    })
+
+    with TestClient(create_app(Settings(music_dir=music, config_dir=tmp_path / "cfg", auth=False))) as c:
+        end = time.time() + 10
+        while not c.get("/api/yours").json()["albums"] and time.time() < end:
+            time.sleep(0.05)
+
+        home = c.get("/api/yours").json()
+        assert home["labels"] == 2
+        assert {x["name"] for x in home["top_labels"]} == {"Parlophone", "Geffen Records"}
+
+        labels = c.get("/api/yours", params={"view": "labels"}).json()
+        assert {x["name"] for x in labels["labels"]} == {"Parlophone", "Geffen Records"}
+
+        parlo = c.get("/api/yours", params={"view": "label", "label": "parlophone"}).json()
+        assert parlo["name"] == "Parlophone"
+        assert [a["name"] for a in parlo["albums"]] == ["OK Computer"]
+        assert len(parlo["tracks"]) == 1
+        assert c.get("/api/yours", params={"view": "label", "label": "Nope"}).status_code == 404
+
+        nigel = c.get("/api/yours", params={"view": "credit", "credit": "nigel godrich"}).json()
+        assert nigel["name"] == "Nigel Godrich"
+        assert {a["name"] for a in nigel["albums"]} == {"OK Computer", "Sea Change"}
+        assert len(nigel["tracks"]) == 2
+        assert {r["role"]: r["songs"] for r in nigel["roles"]} == {"producer": 2, "engineer": 1, "mixer": 1}
+
+        nigel_mix = c.get("/api/yours", params={"view": "credit", "credit": "Nigel Godrich", "role": "mixer"}).json()
+        assert nigel_mix["role"] == "mixer"
+        assert [a["name"] for a in nigel_mix["albums"]] == ["Sea Change"]
+        assert len(nigel_mix["tracks"]) == 1
+        # All roles remain visible so the user can switch role chips freely.
+        assert {r["role"] for r in nigel_mix["roles"]} == {"producer", "engineer", "mixer"}
+
+        assert c.get("/api/yours", params={"view": "credit", "credit": "Nobody"}).status_code == 404
+        assert c.get("/api/yours", params={"view": "credit", "credit": "Nigel Godrich", "role": "bogus"}).status_code == 422
+
