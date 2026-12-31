@@ -4067,12 +4067,16 @@
   "mixed": "مختلط",
   "Match unmatched": "مطابقة غير المطابقة",
   "Every writable album is already matched.": "كل الألبومات القابلة للكتابة مطابقة بالفعل.",
-  "1 album isn't matched on MusicBrainz yet.": "ألبوم واحد لم يُطابق على MusicBrainz بعد.",
-  "{x} aren't matched on MusicBrainz yet.": "{x} لم تُطابق على MusicBrainz بعد.",
+  "1 album isn't matched yet.": "ألبوم واحد لم يُطابق بعد.",
+  "{x} aren't matched yet.": "{x} لم تُطابق بعد.",
   "Album {n} of {total}": "الألبوم {n} من {total}",
   "Stop queue": "إيقاف القائمة",
   "Queue finished.": "اكتملت القائمة.",
   "Finished queue: matched {matched}.": "اكتملت القائمة: تمت مطابقة {matched}.",
-  "Finished queue: matched {matched}, skipped {skipped}.": "اكتملت القائمة: تمت مطابقة {matched}، وتخطي {skipped}."
+  "Finished queue: matched {matched}, skipped {skipped}.": "اكتملت القائمة: تمت مطابقة {matched}، وتخطي {skipped}.",
+  "Match unmatched albums": "مطابقة الألبومات غير المطابقة",
+  "Searching catalogs…": "جارٍ البحث في الفهارس…",
+  "Reading the release from {source}…": "جارٍ قراءة الإصدار من {source}…",
+  "Tagged {songs} from {source}. Undo is in Activity.": "تم وسم {songs} من {source}. يمكن التراجع في النشاط."
  }
 }

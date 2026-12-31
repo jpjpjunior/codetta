@@ -243,7 +243,7 @@ def register(app, shared) -> None:
             "indexing": not lib_index.status().ready,
             "refreshing": health_refreshing(),
             "albums": data["albums"], "tracks": data["tracks"],
-            "unmatched": data["unmatched"] if connections.enabled("musicbrainz") else None,
+            "unmatched": data["unmatched"] if (connections.enabled("musicbrainz") or shared.catalogs.available()) else None,
             "count": len(shown),
             "categories": [{"id": c, "label": label, "count": sum(i["category"] == c for i in shown)}
                            for c, label in HEALTH_CATEGORIES.items()],

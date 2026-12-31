@@ -615,8 +615,8 @@ function renderHealth() {
         : `Nothing to fix across ${plural(d.albums, "album")}. Your library looks healthy.`,
       d.unmatched ? " " : "",
       d.unmatched ? h("span", {},
-        d.unmatched === 1 ? "1 album isn't matched on MusicBrainz yet."
-          : `${plural(d.unmatched, "album")} aren't matched on MusicBrainz yet.`,
+        d.unmatched === 1 ? "1 album isn't matched yet."
+          : `${plural(d.unmatched, "album")} aren't matched yet.`,
         !isListener() ? h("button", { class: "link-btn health-match-queue", type: "button", onclick: startUnmatchedQueue }, "Match unmatched") : null) : ""),
     d.count ? h("div", { class: "health-chips", role: "group", "aria-label": "Show" },
       chip("all", "All", d.count),

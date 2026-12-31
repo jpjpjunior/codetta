@@ -165,7 +165,7 @@ async function loadQueueItem(idx) {
     pairs: {}, fields: null, mode: "overwrite", cover: "missing", openGroups: new Set(), openFiles: new Set(),
     recordings: {}, sound: null, onWritten: null, refresh: false, replaceHand: false, genres: false, showEditions: false,
   });
-  $("#mb-title").textContent = connectionOn("musicbrainz") ? "Match on MusicBrainz" : "Match album";
+  $("#mb-title").textContent = "Match unmatched albums";
   if (!dialog.open) openDialog(dialog);
   const prefetched = mbQueue.cache.get(item.folder);
   if (prefetched) {
@@ -207,7 +207,18 @@ export async function openMusicBrainz({ source = "auto", refresh = false } = {})
   openMusicBrainzFor(mbTarget(), { source, refresh });
 }
 
-const SOURCE_NAMES = { auto: "MusicBrainz", deezer: "Deezer", itunes: "iTunes", discogs: "Discogs" };
+const SOURCE_NAMES = { auto: "MusicBrainz", musicbrainz: "MusicBrainz", deezer: "Deezer", itunes: "iTunes", discogs: "Discogs" };
+const CATALOG_CREDITS = {
+  musicbrainz: ["MusicBrainz", "https://musicbrainz.org"],
+  deezer: ["Deezer", "https://www.deezer.com"],
+  itunes: ["iTunes", "https://music.apple.com"],
+  discogs: ["Discogs", "https://www.discogs.com"],
+};
+const enabledCatalogs = () => ["musicbrainz", "deezer", "itunes", "discogs"].filter(connectionOn);
+const releaseSourceName = (id) => {
+  const prefix = id && id.includes(":") ? id.split(":", 1)[0] : "";
+  return SOURCE_NAMES[prefix] || "MusicBrainz";
+};
 const sourceName = () => (mb.source === "auto" && !connectionOn("musicbrainz") ? "Deezer and iTunes" : SOURCE_NAMES[mb.source || "auto"]);
 
 /** Open the match dialog for any set of files; ``release`` jumps straight to its review.
@@ -373,8 +384,10 @@ function renderMbSearch() {
   const waiting = (text) => h("div", { class: "loading mb-waiting" }, h("span", { role: "status" }, text),
     h("button", { class: "btn", type: "button", onclick: mbStopPressed }, "Stop"));
   let list;
+  const enabled = enabledCatalogs();
+  const multiCatalog = (!mb.source || mb.source === "auto") && enabled.length > 1;
   if (mb.busy === "sound") list = waiting("Listening to your songs, then asking AcoustID… (a few seconds per song)");
-  else if (mb.busy) list = waiting(`Asking ${sourceName()}…`);
+  else if (mb.busy) list = waiting(mbQueue.active && multiCatalog ? "Searching catalogs…" : `Asking ${sourceName()}…`);
   else if (mb.error) list = h("div", { class: "error-box" }, mb.error,
     mb.needsAcoustID ? h("button", { class: "btn mb-connect", type: "button", onclick: () => openSettings("connections", "acoustid-box") }, "Connect AcoustID") : null);
   else if (res && !res.candidates.length) {
@@ -426,10 +439,14 @@ function renderMbSearch() {
       h("label", { class: "field" }, h("span", { class: "field-label" }, "Or paste a release link"), link),
       h("button", { class: "btn", type: "submit", disabled: mb.busy === "sound" }, "Use link")),
     list);
-  const credit = { deezer: ["Deezer", "https://www.deezer.com"], itunes: ["iTunes", "https://music.apple.com"],
-    discogs: ["Discogs", "https://www.discogs.com"] }[mb.source] || ["MusicBrainz", "https://musicbrainz.org"];
+  const creditKeys = catalogOnly ? [mb.source] : (enabled.length ? enabled : ["musicbrainz"]);
+  const creditLinks = creditKeys
+    .map((k) => CATALOG_CREDITS[k])
+    .filter(Boolean)
+    .flatMap(([name, url], idx) => (idx ? [", ", h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name)]
+      : [h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name)]));
   setKids($("#mb-foot"),
-    h("span", { class: "mb-credit" }, "Data from ", h("a", { href: credit[1], target: "_blank", rel: "noopener noreferrer" }, credit[0])),
+    h("span", { class: "mb-credit" }, "Data from ", ...creditLinks),
     h("span", { class: "spacer" }),
     mbQueue.active ? h("button", { class: "btn", type: "button", onclick: skipQueueItem }, "Skip") : null,
     h("button", { class: "btn", type: "button", "data-close": true }, mbQueue.active ? "Stop queue" : "Cancel"));
@@ -576,7 +593,8 @@ function renderMbReview() {
   const back = mb.refresh ? null : h("button", { class: "btn", type: "button", onclick: () => { mbStop(); mb.release = null; renderMbSearch(); } }, "Back");
   if (!p) {
     setKids(body, queueBar(), mb.error ? h("div", { class: "error-box" }, mb.error)
-      : h("p", { class: "loading" }, mb.refresh ? "Asking MusicBrainz what's new…" : "Reading the release from MusicBrainz…"));
+      : h("p", { class: "loading" }, mb.refresh ? "Asking MusicBrainz what's new…"
+        : tr("Reading the release from {source}…", { source: releaseSourceName(mb.release) })));
     setKids($("#mb-foot"), h("button", { class: "btn quiet", type: "button", "data-close": true }, mbQueue.active ? "Stop queue" : "Cancel"), h("span", { class: "spacer" }), back);
     return;
   }
@@ -776,9 +794,10 @@ async function mbApply() {
     const inQueue = mbQueue.active;
     if (!inQueue) closeDialog($("#mb-dialog"));
     const failed = res.results.filter((r) => !r.ok);
+    const from = SOURCE_NAMES[mb.proposal?.release?.source] || releaseSourceName(mb.release);
     if (failed.length) toast(`Tagged ${plural(res.updated, "song")}; ${failed.length} failed: ${failed[0].error}`, "error");
     else toast(mb.refresh ? `Updated ${plural(res.updated, "song")} from MusicBrainz. Undo is in Activity.`
-      : `Tagged ${plural(res.updated, "song")} from MusicBrainz. Undo is in Activity.`, "success");
+      : tr("Tagged {songs} from {source}. Undo is in Activity.", { songs: plural(res.updated, "song"), source: from }), "success");
     if (res.cover_error) toast(`Cover art wasn't added: ${res.cover_error}`, "error");
     const filed = !failed.length && canFile() && fileAfter() ? await fileWritten() : null;
     refreshActivity();
