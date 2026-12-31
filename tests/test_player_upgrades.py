@@ -197,6 +197,31 @@ assert.equal(P.shouldCrossfade(a1, b1, {{ seconds: 4, shuffle: false, repeat: "o
 assert.equal(P.shouldCrossfade(a1, b1, {{ seconds: 4, shuffle: true, repeat: "one", handheld: false, endOfSong: false }}), false);
 assert.equal(P.shouldCrossfade(a1, b1, {{ seconds: 4, shuffle: true, repeat: "off", handheld: true, endOfSong: false }}), false);
 assert.equal(P.shouldCrossfade(shortInterlude, b1, {{ seconds: 4, shuffle: true, repeat: "off", handheld: false, endOfSong: false }}), false);
+
+// 4. Roon-style Signal Path
+const hiRes = {{ format: "flac", bits: 24, sample_rate: 96000, bitrate: 2840000, tags: {{ replaygain_album_gain: ["-7.4 dB"] }} }};
+const spClean = P.signalPath(hiRes, {{ quality: "original", rgMode: "off", eq: "off", gains: [0,0,0,0,0,0,0,0,0,0], crossfade: 0, sampleRate: 0 }});
+assert.equal(spClean.tier, "lossless");
+assert.equal(spClean.rating, "Hi-Res Lossless");
+assert.deepEqual(spClean.stages.map((s) => s.id), ["source", "transport", "output"]);
+
+const spRg = P.signalPath(hiRes, {{ quality: "original", rgMode: "album", eq: "off", gains: [0,0,0,0,0,0,0,0,0,0], crossfade: 0, sampleRate: 96000 }});
+assert.equal(spRg.tier, "enhanced");
+assert.equal(spRg.rating, "Enhanced");
+assert.ok(spRg.stages.some((s) => s.id === "replaygain" && s.value.includes("-7.4 dB")));
+
+const spResamp = P.signalPath(hiRes, {{ quality: "original", rgMode: "off", eq: "flat", gains: [0,0,0,0,0,0,0,0,0,0], crossfade: 0, sampleRate: 48000 }});
+assert.equal(spResamp.tier, "enhanced");
+assert.ok(spResamp.stages.find((s) => s.id === "output").detail.includes("96 kHz"));
+
+const spTranscode = P.signalPath(hiRes, {{ quality: "opus128", rgMode: "off", eq: "off", gains: [0,0,0,0,0,0,0,0,0,0], crossfade: 0, sampleRate: 0 }});
+assert.equal(spTranscode.tier, "low");
+assert.equal(spTranscode.rating, "Transcoded");
+assert.equal(spTranscode.stages[1].title, "Server transcode");
+
+const spMp3 = P.signalPath({{ format: "mp3", bitrate: 320000, sample_rate: 44100, tags: {{}} }}, {{ quality: "original", rgMode: "off", eq: "off", gains: [0,0,0,0,0,0,0,0,0,0], crossfade: 0, sampleRate: 0 }});
+assert.equal(spMp3.tier, "low");
+assert.equal(spMp3.rating, "High quality");
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr

@@ -4135,6 +4135,38 @@ dialog.player-sheet.ps-app {
   font-size: 12px; letter-spacing: 0.02em; color: rgba(255, 255, 255, 0.62); white-space: pre; font-variant-numeric: tabular-nums; }
 .ps-fmt-ico { display: inline-grid; }
 .ps-fmt-ico svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* Signal path pill & Roon-style connected chain popover. */
+.sp-pill { background: none; border: 0; font: inherit; cursor: pointer; border-radius: 999px; padding: 3px 8px;
+  display: inline-flex; align-items: center; gap: 2px; transition: background-color .15s ease, color .15s ease; }
+.ps-app .ps-fmt.sp-pill:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+html.desk .np-fmt.sp-pill:hover { background: color-mix(in oklab, var(--text) 7%, transparent); color: var(--text); }
+.sp-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.sp-dot.lossless { background: #9353f5; box-shadow: 0 0 8px color-mix(in oklab, #9353f5 55%, transparent); }
+.sp-dot.enhanced { background: #14b88a; box-shadow: 0 0 8px color-mix(in oklab, #14b88a 55%, transparent); }
+.sp-dot.low { background: #e59424; box-shadow: 0 0 8px color-mix(in oklab, #e59424 50%, transparent); }
+.sp-sheet { display: flex; flex-direction: column; gap: 16px; }
+.sp-head { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.sp-badge { display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 650;
+  border: 1px solid var(--border-strong); background: color-mix(in oklab, var(--text) 4%, transparent); }
+.sp-badge.lossless { border-color: color-mix(in oklab, #9353f5 45%, transparent); color: #a774ff; background: color-mix(in oklab, #9353f5 11%, transparent); }
+.sp-badge.enhanced { border-color: color-mix(in oklab, #14b88a 45%, transparent); color: #14b88a; background: color-mix(in oklab, #14b88a 11%, transparent); }
+.sp-badge.low { border-color: color-mix(in oklab, #e59424 45%, transparent); color: #d98218; background: color-mix(in oklab, #e59424 11%, transparent); }
+.sp-track { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sp-track strong { font-size: 14px; color: var(--text); }
+.sp-track span { font-size: 12.5px; color: var(--muted); }
+.sp-chain { list-style: none; margin: 0; padding: 2px 0; display: flex; flex-direction: column; }
+.sp-node { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 12px; padding: 0 0 16px; }
+.sp-node:last-child { padding-bottom: 2px; }
+.sp-node::before { content: ""; position: absolute; inset-inline-start: 4px; top: 14px; bottom: 0; width: 1.5px;
+  background: var(--border-strong); }
+.sp-node:last-child::before { display: none; }
+.sp-node > .sp-dot { margin-top: 5px; justify-self: start; position: relative; z-index: 1; }
+.sp-node-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sp-node-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.sp-node-val { font-size: 14px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.sp-node-sub { font-size: 12.5px; color: var(--muted); }
+.sp-foot { margin: 0; font-size: 12.5px; }
+@media (prefers-reduced-motion: reduce) { .sp-pill { transition: none; } }
 
 .ps-app .ps-controls { justify-content: space-between; gap: 0; }
 /* Shuffle and Autoplay sit beside the transport, quieter: dimmed when off, a soft circle when on. */

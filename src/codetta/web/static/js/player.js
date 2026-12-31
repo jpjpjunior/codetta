@@ -1,7 +1,7 @@
 // The player: a quick listen, the now-playing pill and the full player.
 // Part of Codetta's page; app.js is the entry point (see the note at its top).
 
-import { $, closeDialog, h, icon, ownShape, openDialog, playOut, reducedMotion, replay, setKids } from "./dom.js";
+import { $, ask, closeDialog, h, icon, ownShape, openDialog, playOut, reducedMotion, replay, setKids } from "./dom.js";
 import { api } from "./api.js";
 import { THUMB, els, first, fmtDuration, state, toast, isListener } from "./state.js";
 import { discInfo, navigate, visibleTracks } from "./browse.js";
@@ -371,6 +371,7 @@ if (typeof window !== "undefined") {
       rg.crossfade = null;
       syncVolumes();
       applyEqFilters();
+      refreshSignalPills();
     }
   });
 }
@@ -545,6 +546,7 @@ export function setReplayGainMode(mode) {
   rg.mode = next;
   try { localStorage.setItem(RG_KEY, next); } catch { /* private mode */ }
   syncVolumes();
+  refreshSignalPills();
   if (next === "off") {
     toast("Volume leveling off.");
   } else if (player.track) {
@@ -571,6 +573,7 @@ export function setEqPreset(preset) {
   try { localStorage.setItem(EQ_PRESET_KEY, next); } catch { /* private mode */ }
   syncVolumes();
   applyEqFilters();
+  refreshSignalPills();
   if (next !== prev) toast(next === "off" ? "Equalizer off." : tr("Equalizer: {preset}.", { preset: tr(EQ_PRESETS[next]) }));
 }
 
@@ -586,6 +589,7 @@ export function setEqBand(index, db) {
   } catch { /* private mode */ }
   syncVolumes();
   applyEqFilters();
+  refreshSignalPills();
 }
 
 export function resetEq() {
@@ -597,6 +601,7 @@ export function resetEq() {
   } catch { /* private mode */ }
   syncVolumes();
   applyEqFilters();
+  refreshSignalPills();
   toast("Equalizer reset to Flat.");
 }
 
@@ -607,6 +612,7 @@ export function setCrossfadeSeconds(secs) {
   try { localStorage.setItem(XF_KEY, String(n)); } catch { /* private mode */ }
   clearTimeout(gap.timer); gap.armed = null;
   syncVolumes();
+  refreshSignalPills();
   toast(n ? tr("Smart crossfade: {s} s.", { s: n }) : "Smart crossfade off.");
 }
 
@@ -875,12 +881,198 @@ function streamUrl(t, offset = 0) {
   return url;
 }
 
+const FORMAT_NAMES = {
+  flac: "FLAC", oggflac: "FLAC", wav: "WAV", aiff: "AIFF", aif: "AIFF", tta: "TTA", wv: "WavPack", wavpack: "WavPack",
+  ape: "APE", mp3: "MP3", mp2: "MP2", ogg: "OGG", opus: "Opus", mpc: "MPC", wma: "WMA", dsf: "DSD", dff: "DSD",
+};
+const fmtKhz = (rate) => (rate ? `${Number((rate / 1000).toFixed(1))} kHz` : "");
+
 /** Display facts for the active stream (transcoded target when active, else the original file). */
 function streamFacts(t) {
   if (!t) return [];
   const plan = streamPlan(t);
   if (plan) return [plan.format.toUpperCase(), plan.maxBitrate ? `${plan.maxBitrate} kbps` : ""].filter(Boolean);
-  return [(t.format || "").toUpperCase(), t.bitrate ? `${Math.round(t.bitrate / 1000)} kbps` : ""].filter(Boolean);
+  const fmt = (t.format || "").toLowerCase();
+  const codec = (t.codec || "").toLowerCase();
+  const name = fmt === "m4a" ? (codec.startsWith("alac") || (t.bitrate || 0) >= 500000 ? "ALAC" : "AAC") : (FORMAT_NAMES[fmt] || (t.format || "").toUpperCase());
+  const lossless = LOSSLESS_FORMATS.has(fmt) || name === "ALAC" || (fmt === "wma" && codec.includes("lossless"));
+  if (lossless && t.bits && t.sample_rate) return [name, `${t.bits}-bit / ${fmtKhz(t.sample_rate)}`];
+  return [name, t.bitrate ? `${Math.round(t.bitrate / 1000)} kbps` : ""].filter(Boolean);
+}
+
+/** Roon-style audio signal path stages and overall fidelity rating for track ``t``. */
+export function signalPath(t, opts = {}) {
+  if (!t) return null;
+  const quality = opts.quality ?? streamQuality();
+  const rgMode = opts.rgMode ?? replayGainMode();
+  const eq = opts.eq ?? eqPreset();
+  const gains = opts.gains ?? eqGains();
+  const crossfade = opts.crossfade ?? crossfadeSeconds();
+  const ctxRate = opts.sampleRate ?? (rg.ctx ? rg.ctx.sampleRate : 0);
+
+  const fmt = (t.format || "").toLowerCase();
+  const codec = (t.codec || "").toLowerCase();
+  const kbps = t.bitrate ? Math.round(t.bitrate / 1000) : 0;
+  const bits = t.bits || 0;
+  const rate = t.sample_rate || 0;
+  const isAlac = fmt === "m4a" && (codec.startsWith("alac") || (t.bitrate || 0) >= 500000);
+  const isDsd = fmt === "dsf" || fmt === "dff";
+  const fmtName = fmt === "m4a" ? (isAlac ? "ALAC" : "AAC") : (FORMAT_NAMES[fmt] || (t.format || "").toUpperCase() || "Audio");
+  const isLossless = LOSSLESS_FORMATS.has(fmt) || isAlac || (fmt === "wma" && codec.includes("lossless"));
+  const isHiRes = isLossless && (isDsd || bits > 16 || rate > 48000);
+
+  const srcParts = isDsd
+    ? [fmtName, rate ? `${Number((rate / 1_000_000).toFixed(2))} MHz` : ""].filter(Boolean)
+    : isLossless
+      ? [fmtName, bits ? `${bits}-bit` : "", fmtKhz(rate)].filter(Boolean)
+      : [fmtName, kbps ? `${kbps} kbps` : "", fmtKhz(rate)].filter(Boolean);
+  const srcSub = [isHiRes ? "Hi-Res lossless file" : isLossless ? "Lossless file" : "Lossy file",
+    isLossless && kbps ? `${kbps.toLocaleString()} kbps` : ""].filter(Boolean).join(" · ");
+
+  const plan = opts.plan !== undefined ? opts.plan : streamPlan(t, quality);
+  const stages = [{
+    id: "source",
+    title: "Source",
+    value: srcParts.join(" · "),
+    detail: srcSub,
+    dot: isLossless ? "lossless" : "low",
+  }];
+
+  if (plan) {
+    stages.push({
+      id: "transport",
+      title: "Server transcode",
+      value: [plan.format.toUpperCase(), plan.maxBitrate ? `${plan.maxBitrate} kbps` : ""].filter(Boolean).join(" · "),
+      detail: quality !== "original" ? tr("Stream quality: {mode}", { mode: tr(STREAM_QUALITIES[quality]) }) : "Transcoded for browser playback",
+      dot: "low",
+    });
+  } else {
+    stages.push({
+      id: "transport",
+      title: "Transport",
+      value: "Original stream",
+      detail: "Direct range stream from your server",
+      dot: isLossless ? "lossless" : "low",
+    });
+  }
+
+  let dspModified = false;
+  if (rgMode !== "off") {
+    const info = replayGainInfo(t.tags, rgMode);
+    if (info) {
+      dspModified = true;
+      const db = `${info.db >= 0 ? "+" : ""}${info.db.toFixed(1)} dB`;
+      stages.push({
+        id: "replaygain",
+        title: "Volume leveling",
+        value: `${tr(REPLAYGAIN_MODES[rgMode])} · ${db}`,
+        detail: "ReplayGain adjustment with anti-clipping headroom",
+        dot: "enhanced",
+      });
+    } else {
+      stages.push({
+        id: "replaygain",
+        title: "Volume leveling",
+        value: `${tr(REPLAYGAIN_MODES[rgMode])} · 0.0 dB`,
+        detail: "No ReplayGain tag on this song",
+        dot: isLossless && !plan ? "lossless" : "low",
+      });
+    }
+  }
+
+  if (eq !== "off") {
+    const active = gains.some((g) => Math.abs(g) > 0.05);
+    if (active) dspModified = true;
+    const hi = Math.max(...gains), lo = Math.min(...gains);
+    const range = active ? `${hi > 0 ? `+${hi.toFixed(1)}` : hi.toFixed(1)} / ${lo.toFixed(1)} dB` : "Flat (0 dB)";
+    stages.push({
+      id: "eq",
+      title: "10-band equalizer",
+      value: tr(EQ_PRESETS[eq] || eq),
+      detail: range,
+      dot: active ? "enhanced" : (isLossless && !plan ? "lossless" : "low"),
+    });
+  }
+
+  if (crossfade > 0) {
+    stages.push({
+      id: "crossfade",
+      title: "Smart crossfade",
+      value: `${crossfade} s`,
+      detail: "Gapless on consecutive album tracks",
+      dot: "enhanced",
+    });
+  }
+
+  const graphActive = rgMode !== "off" || eq !== "off" || crossfade > 0;
+  const resampled = graphActive && ctxRate > 0 && rate > 0 && Math.abs(ctxRate - rate) > 100;
+  if (resampled) dspModified = true;
+  stages.push({
+    id: "output",
+    title: "Output",
+    value: graphActive && ctxRate ? `Web Audio · ${fmtKhz(ctxRate)}` : "Browser audio",
+    detail: resampled ? tr("Resampled from {from} to {to}", { from: fmtKhz(rate), to: fmtKhz(ctxRate) })
+      : graphActive ? "32-bit float Web Audio pipeline" : "Direct pass-through (DSP bypassed)",
+    dot: plan || !isLossless ? "low" : (dspModified ? "enhanced" : "lossless"),
+  });
+
+  const tier = plan || !isLossless ? "low" : (dspModified ? "enhanced" : "lossless");
+  const rating = plan ? "Transcoded" : !isLossless ? "High quality" : dspModified ? "Enhanced" : isHiRes ? "Hi-Res Lossless" : "Lossless";
+  return { tier, rating, stages };
+}
+
+function renderFmtPill(el, t) {
+  if (!el) return;
+  const facts = streamFacts(t);
+  const sp = signalPath(t);
+  if (!facts.length || !sp) {
+    el.hidden = true;
+    setKids(el);
+    return;
+  }
+  el.hidden = false;
+  el.title = `${tr("Signal path")}: ${tr(sp.rating)}`;
+  el.setAttribute("aria-label", `${tr("Signal path")}: ${tr(sp.rating)} (${facts.join(", ")})`);
+  setKids(el,
+    h("span", { class: `sp-dot ${sp.tier}`, "aria-hidden": "true" }),
+    ...facts.flatMap((f, i) => (i ? [" \u00b7 ", f] : [" ", f])));
+}
+
+function refreshSignalPills() {
+  if (!player.track) return;
+  if (np.built && np.els.fmt) renderFmtPill(np.els.fmt, player.track);
+  if (ps.els?.fmt) renderFmtPill(ps.els.fmt, player.track);
+}
+
+/** Open the Roon-style Signal Path popover for the currently playing song. */
+export function openSignalPath() {
+  const t = player.track;
+  if (!t) return;
+  const sp = signalPath(t);
+  if (!sp) return;
+  const title = first(t, "title") || t.name;
+  const artist = (t.tags?.artist || []).join(", ");
+  ask({
+    title: "Signal path",
+    confirmLabel: "Done",
+    cancelLabel: null,
+    cls: "signal-path-dialog",
+    details: h("div", { class: "sp-sheet" },
+      h("div", { class: "sp-head" },
+        h("span", { class: `sp-badge ${sp.tier}` },
+          h("span", { class: `sp-dot ${sp.tier}`, "aria-hidden": "true" }),
+          h("span", {}, tr(sp.rating))),
+        h("div", { class: "sp-track" },
+          h("strong", { dir: "auto", translate: "no" }, title),
+          artist ? h("span", { dir: "auto", translate: "no" }, artist) : null)),
+      h("ol", { class: "sp-chain" }, sp.stages.map((s) => h("li", { class: "sp-node" },
+        h("span", { class: `sp-dot ${s.dot}`, "aria-hidden": "true" }),
+        h("div", { class: "sp-node-text" },
+          h("span", { class: "sp-node-title" }, tr(s.title)),
+          h("strong", { class: "sp-node-val" }, s.value),
+          s.detail ? h("span", { class: "sp-node-sub" }, tr(s.detail)) : null)))),
+      h("p", { class: "hint sp-foot" }, "Adjust stream quality, ReplayGain, and equalizer in Settings → Listening.")),
+  });
 }
 
 /** Real duration in seconds: falls back to the file's indexed duration when streaming a live transcode. */
@@ -1642,7 +1834,7 @@ function npBuild() {
   e.repeat = h("button", { class: "np-more np-toggle np-repeat", type: "button", "aria-label": "Repeat", title: "Repeat", onclick: nextRepeat }, icon("repeat"));
   e.auto = h("button", { class: "np-more np-toggle", type: "button", "aria-label": "Autoplay", title: "Autoplay: keep playing similar songs when the queue ends",
     onclick: () => setAutoplay(!player.autoplay) }, icon("autoplay"));
-  e.fmt = h("span", { class: "np-more np-fmt" });
+  e.fmt = h("button", { class: "np-more np-fmt sp-pill", type: "button", onclick: openSignalPath });
   e.panel = h("button", { class: "np-more np-toggle np-panel-btn", type: "button", "aria-label": "Up next and lyrics", title: "Up next and lyrics",
     onclick: () => document.dispatchEvent(new CustomEvent("codetta:toggle-panel")) }, icon("queue"));
   e.sleep = sleepButton("np-more np-toggle np-sleep");
@@ -1733,8 +1925,7 @@ function npRender(playing) {
   repeatLook(e.repeat);
   e.auto.classList.toggle("on", player.autoplay); e.auto.setAttribute("aria-pressed", String(player.autoplay));
   e.panel.classList.toggle("on", document.documentElement.classList.contains("panel-open"));
-  const facts = streamFacts(t);
-  setKids(e.fmt, facts.length ? [h("span", { class: "ps-fmt-ico", title: "Streaming from your server" }, icon("wifi")), ...facts.flatMap((f) => [" \u00b7 ", f])] : null);
+  renderFmtPill(e.fmt, t);
   box.classList.toggle("is-playing", playing);
   if (box.hidden) {
     box.classList.remove("np-leave");
@@ -1991,7 +2182,7 @@ function psBuild() {
   // The line being sung, under the title: tap it for the full lyrics.
   e.lyricLine = h("button", { class: "ps-lyricline", type: "button", hidden: true, "aria-label": "Open the lyrics", onclick: () => psTab("lyrics") },
     h("b", { "aria-hidden": "true" }, "\u266a"), h("span", { dir: "auto" }));
-  e.fmt = h("span", { class: "ps-fmt" });
+  e.fmt = h("button", { class: "ps-fmt sp-pill", type: "button", onclick: openSignalPath });
   e.queue = h("div", { class: "ps-panel ps-queue" });
   e.lyrics = h("div", { class: "ps-panel ps-lyrics" });
   for (const ev of ["wheel", "touchmove"]) e.lyrics.addEventListener(ev, () => { lyr.userScroll = Date.now(); }, { passive: true });
@@ -2105,8 +2296,7 @@ function renderPlayerSheet() {
   d.classList.toggle("queue-mode", ps.tab === "queue");
   d.classList.toggle("lyrics-mode", ps.tab === "lyrics");
   // What's coming down the line: the transcoded target (if active), or the file's own format and bitrate.
-  const facts = streamFacts(t);
-  setKids(e.fmt, facts.length ? [h("span", { class: "ps-fmt-ico", title: "Streaming from your server" }, icon("wifi")), ...facts.flatMap((f) => [" \u00b7 ", f])] : null);
+  renderFmtPill(e.fmt, t);
   loadLyrics(); // the line being sung shows under the title
   if (ps.washFor !== t.path) {
     // The screen takes the cover's colour (the song's own, not the page behind's).
