@@ -57,6 +57,10 @@
    "género",
    "géneros"
   ],
+  "label": [
+   "sello",
+   "sellos"
+  ],
   "issue": [
    "problema",
    "problemas"
@@ -4051,6 +4055,10 @@
   "A library name can't be empty or contain / or \\.": "El nombre de una biblioteca no puede estar vacío ni contener / o \\.",
   "Too many libraries.": "Demasiadas bibliotecas.",
   "That library name is too long.": "Ese nombre de biblioteca es demasiado largo.",
-  "“{name}” isn't one of your libraries.": "«{name}» no es una de tus bibliotecas."
+  "“{name}” isn't one of your libraries.": "«{name}» no es una de tus bibliotecas.",
+  "Labels": "Sellos",
+  "Filter by role": "Filtrar por rol",
+  "No record labels in your tags yet.": "Todavía no hay sellos discográficos en tus etiquetas.",
+  "Everything in your library with this credit": "Todo en tu biblioteca con este crédito"
  }
 }

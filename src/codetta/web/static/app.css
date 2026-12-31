@@ -4674,6 +4674,21 @@ a.album-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
 .credits dt { color: var(--muted); font-size: 13px; white-space: nowrap; }
 .credits dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .credits + .hint { margin-top: 14px; }
+.credit-link { color: inherit; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in oklab, currentColor 35%, transparent); }
+.credit-link:hover { color: var(--accent); text-decoration-color: currentColor; }
+.album-credits { margin-top: 14px; max-width: 620px; border-top: 1px solid var(--border); padding-top: 8px; }
+.album-credits > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--muted); }
+.album-credits > summary::-webkit-details-marker { display: none; }
+.album-credits-title { font-weight: 600; color: var(--text); flex: none; }
+.album-credits-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.album-credits[open] .album-credits-preview { display: none; }
+.album-credits > summary::after { content: ""; margin-inline-start: auto; flex: none; width: 6px; height: 6px;
+  border: solid var(--faint); border-width: 0 1.6px 1.6px 0; transform: rotate(-45deg); transition: transform .15s ease; }
+.album-credits[open] > summary::after { transform: rotate(45deg); }
+.album-credits .credits { margin-top: 10px; font-size: 13px; gap: 6px 16px; }
+.credit-roles { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.credit-roles a.health-chip { text-decoration: none; }
+.credit-single-role { margin: 4px 0 0; font-size: 13px; color: var(--muted); font-weight: 550; }
 .yours-album-text .album-extra { margin-top: 14px; text-align: start; }
 @media (max-width: 760px) {
   .yours-album-head { flex-direction: column; align-items: center; text-align: center; gap: 14px; }

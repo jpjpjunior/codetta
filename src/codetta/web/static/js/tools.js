@@ -616,13 +616,13 @@ export function renderFolders() {
   if (state.folder?.mb) { renderMbBody(state.folder); return; }
   const yv = state.folder?.yours?.view;
   const overview = !!state.folder?.yours && !yv;
-  els.folders.classList.toggle("yours-host", overview || yv === "genre" || yv === "starred" || yv === "stats" || yv === "activity");
+  els.folders.classList.toggle("yours-host", overview || yv === "genre" || yv === "label" || yv === "credit" || yv === "starred" || yv === "stats" || yv === "activity");
   if (overview) { els.folders.classList.remove("as-list"); renderYoursBody(state.folder); return; }
-  if (yv === "genre") { els.folders.classList.remove("as-list", "yours-lib", "yours-grid", "yours-list"); renderYoursGenre(state.folder); return; }
+  if (yv === "genre" || yv === "label" || yv === "credit") { els.folders.classList.remove("as-list", "yours-lib", "yours-grid", "yours-list"); renderYoursGenre(state.folder); return; }
   if (yv === "activity") { els.folders.classList.remove("as-list", "yours-lib", "yours-grid", "yours-list"); renderActivityPage(state.folder); return; }
   if (yv === "stats") { els.folders.classList.remove("as-list", "yours-lib", "yours-grid", "yours-list"); renderYoursStats(state.folder); return; }
   if (yv === "starred") { els.folders.classList.remove("as-list", "yours-lib", "yours-grid", "yours-list"); renderYoursFavourites(state.folder); return; }
-  const shelf = yv === "albums" || yv === "genres" || (yv === "songs" && yoursView("songs") === "grid");
+  const shelf = yv === "albums" || yv === "genres" || yv === "labels" || (yv === "songs" && yoursView("songs") === "grid");
   els.folders.classList.toggle("yours-lib", shelf);
   if (!shelf) els.folders.classList.remove("yours-grid", "yours-list");
   if (shelf) { els.folders.classList.remove("as-list"); renderYoursLibrary(state.folder); return; }
@@ -691,7 +691,7 @@ export function renderTracks() {
   if (f.yours?.view === "songs" && yoursView("songs") === "grid") { els.tracks.replaceChildren(); return; } // drawn as cards
   const tracks = visibleTracks();
   if (!f.search && !f.mb && !f.yours && tracks.length) sectionHead(els.tracksHead, "Songs", plural(tracks.length, "song"));
-  if ((f.yours?.view === "genre" || (f.yours?.view === "starred" && (f.yours.albums.length || f.yours.artists.length))) && tracks.length) {
+  if ((f.yours?.view === "genre" || f.yours?.view === "label" || f.yours?.view === "credit" || (f.yours?.view === "starred" && (f.yours.albums.length || f.yours.artists.length))) && tracks.length) {
     sectionHead(els.tracksHead, "Songs", plural(tracks.length, "song"));
   }
 
