@@ -106,6 +106,7 @@ from codetta.core.providers import LRCLib, http_get, http_get_json, http_post_js
 from codetta.core.lidarr import Lidarr, LidarrStore
 from codetta.core.lidarr import http_request as lidarr_http_request
 from codetta.core.discogs import DiscogsToken
+from codetta.core.classical import ClassicalEnricher
 from codetta.core.listening import moves_in
 from codetta.core.loudness import Meter, find_ffmpeg
 from codetta.core.mediaserver import MediaServer, ServerStore
@@ -954,18 +955,21 @@ def create_app(settings: Settings | None = None, fetch_release: Fetcher = fetch_
             error=library.message(r.error) if r.error else r.error,
         )
 
+    wiki_fetch = fetch_wiki or (lambda url: http_get_json(url, user_agent, max_bytes=MAX_MB_BYTES, service="Wikipedia"))
+    classical = ClassicalEnricher(mb, wiki_fetch, connections.enabled, settings.config_dir / "classical-composers.json")
+
     # --- The API, one area per module in codetta/web/routes ----------------------------------
     shared = Shared(
         accounts=accounts, people=people, sessions=sessions, whois=whois, avatars=avatars, prefs=prefs, acoustid=acoustid, acoustid_account=acoustid_account, activity=activity, audiomuse_request=audiomuse_request,
         post_json=post_json or (lambda url, body: http_send_json(url, user_agent, body, service="ListenBrainz")),
         listenbrainz_post=listenbrainz_post, lastfm_post=lastfm_post, art_cache=art_cache, art_info=art_info, art_store=art_store,
-        catalog_fetch=catalog_fetch, connections=connections, discogs_fetch=fetch_discogs or discogs_fetch,
+        catalog_fetch=catalog_fetch, classical=classical, connections=connections, discogs_fetch=fetch_discogs or discogs_fetch,
         discogs_token=discogs_token, download_art=download_art, editions=editions,
         engine=engine, fetch_catalog=fetch_catalog, fingerprinter=fingerprinter, folder_out=folder_out, meter=meter,
         added_dates=added_dates, lib_index=lib_index, library=library, lidarr=lidarr, lrclib=lrclib, media_server=media_server, push=push, mb=mb, mb_mirror=mb_mirror, notices=notices,
         require_library=require_library, result_out=result_out, settings=settings, soulseek=soulseek,
         soulseek_store=soulseek_store, store=store, to_out=to_out, tracks_out=tracks_out, updates=updates,
-        wiki_fetch=fetch_wiki or (lambda url: http_get_json(url, user_agent, max_bytes=MAX_MB_BYTES, service="Wikipedia")),
+        wiki_fetch=wiki_fetch,
     )
     for area in ROUTES:
         area.register(app, shared)

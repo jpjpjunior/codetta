@@ -104,6 +104,7 @@ def register(app, shared) -> None:
     lib_index = shared.lib_index
     library = shared.library
     mb = shared.mb
+    classical = getattr(shared, "classical", None)
     require_connection = shared.require_connection
     require_library = shared.require_library
     refresh_store = RefreshStore(shared.settings.config_dir / "musicbrainz-refresh.sqlite3")
@@ -709,6 +710,21 @@ def register(app, shared) -> None:
         idx_stored = lib_index.stored(rels) if check_art else {}
         script_album: dict = {}  # what tagger scripts' $set_a keep, shared by this album's songs
         script_run: dict = {}
+        paired_tags: dict[str, dict[str, list[str]]] = {}
+        for rel in rels:
+            if rel in errors:
+                continue
+            tr = pairs[rel].track
+            if tr and tr.id not in paired_tags:
+                paired_tags[tr.id] = track_tags(named, tr, album)
+        if not body.refresh and classical is not None and paired_tags and (wanted & {"composer", "grouping"}):
+            try:
+                enriched = classical.enrich_tracks(named, paired_tags)
+            except ProviderError:
+                enriched = {}
+            for tid, patch in enriched.items():
+                if tid in paired_tags:
+                    paired_tags[tid] = {**paired_tags[tid], **patch}
         files = []
         for rel in rels:
             if rel in errors:
@@ -717,7 +733,7 @@ def register(app, shared) -> None:
             meta, pairing = metas[rel], pairs[rel]
             changes, unsupported, held = {}, [], {}
             if pairing.track:
-                for key, new in track_tags(named, pairing.track, album).items():
+                for key, new in paired_tags[pairing.track.id].items():
                     if key not in wanted:
                         continue
                     if not is_tag_supported(meta.format or "", key):
