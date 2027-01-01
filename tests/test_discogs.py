@@ -194,3 +194,147 @@ def test_album_thumbnails_from_dg_load(album_dir, tmp_path):  # noqa: F811
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
     assert c.get("/api/musicbrainz/cover/discogs:mx1", params={"size": 250}).status_code in (403, 422)  # refused
     c.__exit__(None, None, None)
+
+
+def test_classical_index_subtracks_and_expanded_roles():
+    """Discogs classical releases nest movements inside type_='index' sub_tracks and use richer credits."""
+    classical = {
+        "id": 9001, "title": "Symphony No. 9", "year": 1963, "country": "Germany",
+        "artists": [{"name": "Ludwig van Beethoven", "join": ""}],
+        "labels": [{"name": "Deutsche Grammophon", "catno": "410 987-2"}],
+        "formats": [{"name": "CD", "descriptions": ["Album"]}],
+        "genres": ["Classical"], "styles": ["Romantic"],
+        "extraartists": [
+            {"name": "Herbert von Karajan", "role": "Conducted By", "tracks": ""},
+            {"name": "Günter Hermanns", "role": "Mastered By [Remastering], Balance Engineer", "tracks": ""},
+            {"name": "Bernie Grundman", "role": "Lacquer Cut By", "tracks": ""},
+            {"name": "Otto Gerdes", "role": "Executive-Producer", "tracks": ""},
+            {"name": "Friedrich Schiller", "role": "Libretto By", "tracks": "4"},
+        ],
+        "tracklist": [
+            {"position": "", "type_": "heading", "title": "Disc 1"},
+            {
+                "position": "", "type_": "index", "title": "Symphony No. 9 in D Minor, Op. 125", "duration": "",
+                "artists": [{"name": "Berliner Philharmoniker", "join": ""}],
+                "extraartists": [{"name": "Reinhold Schmid", "role": "Chorus Master"}],
+                "sub_tracks": [
+                    {"position": "1", "type_": "track", "title": "I. Allegro ma non troppo", "duration": "15:24"},
+                    {"position": "2", "type_": "track", "title": "II. Molto vivace", "duration": "11:48"},
+                    {"position": "3", "type_": "track", "title": "III. Adagio molto e cantabile", "duration": "16:10"},
+                    {"position": "4", "type_": "track", "title": "IV. Presto", "duration": "24:05"},
+                ],
+            },
+        ],
+    }
+    assert discogs.summary(classical)["track-count"] == 4
+    rel = discogs.release(classical)
+    tracks = release_tracks(rel)
+    assert [(t.disc, t.position, t.title) for t in tracks] == [
+        (1, 1, "I. Allegro ma non troppo"),
+        (1, 2, "II. Molto vivace"),
+        (1, 3, "III. Adagio molto e cantabile"),
+        (1, 4, "IV. Presto"),
+    ]
+    t1 = track_tags(rel, tracks[0])
+    t4 = track_tags(rel, tracks[3])
+    assert t1["artist"] == ["Berliner Philharmoniker"]  # inherited from index parent
+    assert "Herbert von Karajan" in t1["conductor"] and "Reinhold Schmid" in t1["conductor"]
+    assert "Günter Hermanns" in t1["engineer"] and "Bernie Grundman" in t1["engineer"]
+    assert t1["producer"] == ["Otto Gerdes"]
+    assert "lyricist" not in t1 and t4["lyricist"] == ["Friedrich Schiller"]
+    rec1 = rel["media"][0]["tracks"][0]["recording"]
+    assert rec1["_classical"] == {
+        "work": "Symphony No. 9 in D Minor, Op. 125",
+        "movementname": "Allegro ma non troppo",
+        "movement": "1",
+        "movementtotal": "4",
+    }
+
+
+def test_classical_heading_works_vs_structural_headings():
+    """Work headings on classical releases attach _classical; structural headings like 'Side A' never do."""
+    rel_data = {
+        "id": 9002, "title": "Piano Concertos", "year": 1975, "genres": ["Classical"],
+        "artists": [{"name": "Martha Argerich", "join": ""}],
+        "formats": [{"name": "Vinyl"}],
+        "tracklist": [
+            {"position": "", "type_": "heading", "title": "Side A"},
+            {"position": "", "type_": "heading", "title": "Piano Concerto No. 1, Op. 23"},
+            {"position": "A1", "type_": "track", "title": "I. Allegro non troppo", "duration": "20:00"},
+            {"position": "A2", "type_": "track", "title": "II. Andantino semplice", "duration": "7:00"},
+            {"position": "", "type_": "heading", "title": "Bonus Tracks"},
+            {"position": "B1", "type_": "track", "title": "Encore Piece", "duration": "3:15"},
+        ],
+    }
+    rel = discogs.release(rel_data)
+    recs = [t["recording"] for t in rel["media"][0]["tracks"]]
+    assert recs[0]["_classical"]["work"] == "Piano Concerto No. 1, Op. 23"
+    assert recs[0]["_classical"]["movement"] == "1" and recs[0]["_classical"]["movementtotal"] == "2"
+    assert recs[1]["_classical"]["movementname"] == "Andantino semplice"
+    assert "_classical" not in recs[2]
+
+
+def test_summary_picks_valid_barcode_over_rights_codes():
+    s = discogs.summary({
+        "id": 77, "title": "Miles Davis - Kind Of Blue",
+        "barcode": ["LC 00162", "BIEM/STEMRA", "0 7464-40579-2 8"],
+        "label": ["Columbia"], "catno": "CK 40579",
+    })
+    assert s["barcode"] == "074644057928"
+    assert s["label-info"][0]["catalog-number"] == "CK 40579"
+
+
+def test_discogs_search_uses_barcode_and_catno_first():
+    calls = []
+
+    def fake(url, headers):
+        calls.append(url)
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+        if q.get("barcode") == "028941584724":
+            return {"results": [{
+                "id": 55501, "title": "Beethoven* - Symphonie Nr. 9 (German Pressing)",
+                "country": "Germany", "year": "1984", "format": ["CD", "Album"],
+                "label": ["Deutsche Grammophon"], "catno": "410 987-2",
+                "barcode": ["LC 0173", "0 28941 58472 4"], "cover_image": "dg.jpg",
+            }]}
+        if q.get("catno") == "BLP 1595":
+            return {"results": [{
+                "id": 55502, "title": "Cannonball Adderley - Somethin' Else (Mono Pressing)",
+                "country": "US", "year": "1958", "format": ["Vinyl", "LP", "Album"],
+                "label": ["Blue Note"], "catno": "BLP 1595", "cover_image": "bn.jpg",
+            }]}
+        return {"results": []}
+
+    cat = Catalogs(lambda u: None, lambda s: s == "discogs", discogs=fake, discogs_token=lambda: TOKEN)
+    cat._throttle.interval = 0
+    # Barcode hit is kept even though Discogs title is localized ("Symphonie Nr. 9" vs "Symphony No. 9").
+    bc_hits = cat.search("Symphony No. 9", "Berliner Philharmoniker", only="discogs", barcode="0 28941 58472 4")
+    assert [r["id"] for r in bc_hits] == ["discogs:55501"]
+    assert len(calls) == 1 and "barcode=028941584724" in calls[0]
+
+    # Specific catno hit is kept even when album/artist names differ slightly.
+    calls.clear()
+    cn_hits = cat.search("Something Else", "Miles Davis", only="discogs", catno="BLP 1595")
+    assert [r["id"] for r in cn_hits] == ["discogs:55502"]
+    assert len(calls) == 1 and "catno=BLP+1595" in calls[0]
+
+
+def test_discogs_route_passes_file_barcode_and_respects_manual_override(album_dir, tmp_path):  # noqa: F811
+    c, fake = make(album_dir, tmp_path, env_token=TOKEN)
+    c.patch("/api/tracks", json={"paths": [f"{FOLDER}/01.flac", f"{FOLDER}/02.mp3", f"{FOLDER}/03.m4a"],
+                                 "changes": {"barcode": "724385522918", "catalognumber": "FIX 001"}})
+    d = c.post("/api/musicbrainz/search", json={"folder": FOLDER, "source": "discogs"}).json()
+    assert [x["id"] for x in d["candidates"]] == ["discogs:4950798"]
+    assert any("barcode=724385522918" in url for url, _ in fake.calls)
+    fake.calls.clear()
+    # Typing an explicit album/artist skips the file's barcode/catno and searches what the user typed.
+    c.post("/api/musicbrainz/search", json={"folder": FOLDER, "source": "discogs", "album": "Fixture Album", "artist": "Coda Tester"})
+    assert all("barcode=" not in url and "catno=" not in url for url, _ in fake.calls)
+    c.__exit__(None, None, None)
+
+
+def test_localized_and_marketplace_discogs_links():
+    assert catalog_link_id("https://www.discogs.com/pt_BR/release/4950798-Radiohead?ev=item-vc") == "discogs:4950798"
+    assert catalog_link_id("https://www.discogs.com/sell/release/4950798?ev=rb") == "discogs:4950798"
+    assert catalog_link_id("https://www.discogs.com/zh-hans/master/21491-Slug#versions") == "discogs:m21491"
+

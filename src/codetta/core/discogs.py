@@ -43,16 +43,48 @@ COUNTRIES = {
 # Discogs credit roles -> MusicBrainz relationship types (read by musicbrainz._credits).
 ROLES = {
     "producer": "producer", "co-producer": "producer", "produced by": "producer",
-    "mixed by": "mix", "mixing": "mix", "mixed": "mix",
-    "engineer": "engineer", "recorded by": "recording", "recording engineer": "engineer", "engineer [recording]": "recording",
-    "written-by": "composer", "written by": "composer", "composed by": "composer", "music by": "composer",
-    "songwriter": "composer", "lyrics by": "lyricist", "words by": "lyricist",
-    "arranged by": "arranger", "orchestrated by": "orchestrator", "conductor": "conductor",
-    "remix": "remixer", "dj mix": "mix-DJ",
+    "executive-producer": "producer", "executive producer": "producer",
+    "reissue producer": "producer", "associate producer": "producer",
+    "mixed by": "mix", "mixing": "mix", "mixed": "mix", "mix": "mix", "audio mixer": "mix",
+    "engineer": "engineer", "recorded by": "recording", "recording": "recording",
+    "recording engineer": "engineer", "engineer [recording]": "recording",
+    "sound engineer": "engineer", "balance engineer": "engineer", "assistant engineer": "engineer",
+    "mastered by": "engineer", "remastered by": "engineer", "lacquer cut by": "engineer",
+    "edited by": "engineer", "tape op": "engineer",
+    "written-by": "composer", "written by": "composer", "composed by": "composer", "composer": "composer",
+    "music by": "composer", "score": "composer", "songwriter": "composer",
+    "lyrics by": "lyricist", "words by": "lyricist", "libretto by": "lyricist",
+    "librettist": "lyricist", "text by": "lyricist",
+    "arranged by": "arranger", "arranged": "arranger", "arranger": "arranger", "adapted by": "arranger",
+    "orchestrated by": "orchestrator", "orchestration": "orchestrator", "orchestrator": "orchestrator",
+    "conductor": "conductor", "conducted by": "conductor", "directed by": "conductor",
+    "music director": "conductor", "chorus master": "conductor", "choir master": "conductor",
+    "remix": "remixer", "remixed by": "remixer", "remix by": "remixer",
+    "dj mix": "mix-DJ",
 }
 _NUMBERED = re.compile(r"\s+\(\d+\)$")
 _POSITION = re.compile(r"^(?:(?:cd|dvd|disc|disk)\s*)?(\d{1,2})[-.](\d{1,3})$|^([a-z]{1,2})(\d{0,3})[a-z]?$|^(\d{1,3})[a-z]?$",
                        re.IGNORECASE)
+_STRUCTURAL_HEADING = re.compile(
+    r"^(?:"
+    r"(?:side|disc|disk|cd|sacd|lp|vinyl|cassette|tape|dvd|bd|blu-?ray|record|program|volume|vol\.?)\s*[a-z0-9.\-]+"
+    r"(?:\s*\([^)]*\))?"
+    r"|bonus\s+tracks?|hidden\s+tracks?|encores?|untitled|tracklist|[a-z]|\d+"
+    r")$",
+    re.IGNORECASE,
+)
+_CLASSICAL_MARKER = re.compile(
+    r"\b(?:op\.?\s*\d+|bwv\s*\d+|k\.?\s*\d+|kv\.?\s*\d+|hob\.?|woo\s*\d+|rv\s*\d+|d\.?\s*\d+|s\.?\s*\d+|"
+    r"symphon(?:y|ie)|concerto|sonat(?:a|e|ina)|quartet|quintet|sextet|octet|trio|suite|partita|"
+    r"prelude|fugue|overture|mass|requiem|cantata|oratorio|serenade|nocturne|etude|étude|mazurka|"
+    r"waltz|rhapsody|fantasia|variations|divertimento|scherzo|adagio|allegro|andante|largo|presto|"
+    r"no\.?\s*\d+|act\s+[ivx\d]+)\b",
+    re.IGNORECASE,
+)
+_MOVEMENT_PREFIX = re.compile(
+    r"^(?:(?:[ivxlcdm]{1,6}|\d{1,2})(?:\s*[.\-:\)]\s+|\s+-\s+)|no\.?\s*\d+\s*[:.\-]\s*)",
+    re.IGNORECASE,
+)
 
 
 class DiscogsTokenError(ProviderError, LookupError):
@@ -163,6 +195,111 @@ def _relations(extra: list | None) -> list[dict]:
     return rels
 
 
+def _clean_movement_name(title: str) -> str:
+    """Strip a leading Roman/Arabic movement prefix ("I. Allegro" -> "Allegro") when something follows."""
+    t = (title or "").strip()
+    stripped = _MOVEMENT_PREFIX.sub("", t).strip()
+    return stripped or t
+
+
+def _is_classical_release(r: dict) -> bool:
+    genres = {str(g).strip().lower() for g in (r.get("genres") or []) + (r.get("styles") or []) if g}
+    return bool(genres & {"classical", "opera", "baroque", "romantic", "modern classical", "contemporary", "choral", "chamber"})
+
+
+def _flatten_tracklist(r: dict) -> list[dict]:
+    """Expand Discogs classical ``index`` tracks into their ``sub_tracks`` and carry work titles
+    from ``index`` entries (and classical ``heading`` entries) onto each movement track."""
+    raw = [t for t in r.get("tracklist") or [] if isinstance(t, dict)]
+    classical_rel = _is_classical_release(r)
+    out: list[dict] = []
+    heading_work: str | None = None
+    heading_group: list[dict] = []
+
+    def _flush_heading() -> None:
+        nonlocal heading_work, heading_group
+        if heading_work and heading_group:
+            has_mov_prefix = any(_MOVEMENT_PREFIX.match((x.get("title") or "").strip()) for x in heading_group)
+            is_work = (
+                classical_rel
+                or bool(_CLASSICAL_MARKER.search(heading_work))
+                or (len(heading_group) >= 2 and has_mov_prefix)
+            )
+            if is_work and len(heading_group) >= 2:
+                total = len(heading_group)
+                for idx, item in enumerate(heading_group, 1):
+                    item["_classical"] = {
+                        "work": heading_work,
+                        "movementname": _clean_movement_name(item.get("title") or ""),
+                        "movement": str(idx),
+                        "movementtotal": str(total),
+                    }
+            elif is_work and len(heading_group) == 1 and (classical_rel or _CLASSICAL_MARKER.search(heading_work)):
+                heading_group[0]["_classical"] = {"work": heading_work}
+        heading_work = None
+        heading_group = []
+
+    for item in raw:
+        kind = (item.get("type_") or "track").strip().lower()
+        if kind == "heading":
+            _flush_heading()
+            title = (item.get("title") or "").strip()
+            if title and not _STRUCTURAL_HEADING.match(title):
+                heading_work = title
+            continue
+        if kind == "index":
+            _flush_heading()
+            subs = [s for s in (item.get("sub_tracks") or [])
+                    if isinstance(s, dict) and (s.get("type_") or "track").strip().lower() == "track"]
+            work_title = (item.get("title") or "").strip()
+            if subs:
+                parent_artists = item.get("artists") or []
+                parent_extra = [e for e in (item.get("extraartists") or []) if isinstance(e, dict)]
+                total = len(subs)
+                for idx, sub in enumerate(subs, 1):
+                    merged = dict(sub)
+                    if not merged.get("artists") and parent_artists:
+                        merged["artists"] = parent_artists
+                    if parent_extra:
+                        merged["extraartists"] = list(merged.get("extraartists") or []) + parent_extra
+                    if work_title:
+                        merged["_classical"] = {
+                            "work": work_title,
+                            "movementname": _clean_movement_name(merged.get("title") or ""),
+                            "movement": str(idx),
+                            "movementtotal": str(total),
+                        }
+                    out.append(merged)
+            elif (item.get("position") or "").strip() or (item.get("duration") or "").strip():
+                out.append(dict(item))
+            continue
+        if kind == "track":
+            copied = dict(item)
+            out.append(copied)
+            if heading_work:
+                heading_group.append(copied)
+    _flush_heading()
+    return out
+
+
+def _pick_barcode(r: dict) -> str:
+    """Pick a valid GTIN/UPC/EAN barcode (8-14 digits) from Discogs identifiers or search barcodes."""
+    candidates: list[str] = []
+    for i in r.get("identifiers") or []:
+        if isinstance(i, dict) and (i.get("type") or "").lower() == "barcode":
+            candidates.append(str(i.get("value") or ""))
+    for b in r.get("barcode") or []:
+        candidates.append(str(b or ""))
+    fallback = ""
+    for raw in candidates:
+        digits = re.sub(r"\D", "", raw)
+        if 8 <= len(digits) <= 14:
+            return digits
+        if digits and not fallback:
+            fallback = digits
+    return fallback
+
+
 def summary(r: dict) -> dict:
     """A search result (or a release) as a release-shaped summary, before its tracks are read."""
     from codetta.core.catalogs import (
@@ -182,16 +319,20 @@ def summary(r: dict) -> dict:
         or next((i.get("uri") for i in r.get("images") or []), None) or r.get("cover_image") or ""
     if "spacer.gif" in cover:
         cover = ""
-    barcode = next((re.sub(r"\D", "", i.get("value") or "") for i in r.get("identifiers") or []
-                    if (i.get("type") or "").lower() == "barcode"), "") or next((re.sub(r"\D", "", b) for b in r.get("barcode") or []), "")
+    barcode = _pick_barcode(r)
     url = r.get("uri") or ""
     url = url if url.startswith("http") else f"https://www.discogs.com{url}" if url else f"https://www.discogs.com/release/{r.get('id')}"
+    track_count = len(_flatten_tracklist(r)) or None if r.get("tracklist") else None
     rel = _base("discogs", str(r.get("id")), title, artist, date_of(r), cover, url, primary.lower(), label, barcode,
-                len([t for t in r.get("tracklist") or [] if (t.get("type_") or "track") != "heading"]) or None)
+                track_count)
     rel["country"] = COUNTRIES.get(r.get("country") or "", "")
     rel["_format"] = media_format(r.get("formats") or [{"name": (r.get("format") or [""])[0]}])
-    catno = (labels[0] or {}).get("catno") if labels else r.get("catno")
-    if label and catno and catno.lower() != "none":
+    catno = next(
+        (str(entry.get("catno") or "").strip() for entry in labels if isinstance(entry, dict)
+         and str(entry.get("catno") or "").strip() and str(entry.get("catno") or "").strip().lower() != "none"),
+        "",
+    ) or (str(r.get("catno") or "").strip() if str(r.get("catno") or "").strip().lower() != "none" else "")
+    if catno:
         rel["label-info"] = [{"label": {"name": label}, "catalog-number": catno}]
     return rel
 
@@ -204,7 +345,7 @@ def release(r: dict) -> dict:
     primary, secondary = kind_of(r.get("formats"))
     rel["release-group"] = {"id": "", "primary-type": primary, "secondary-types": secondary}
     album_credit = credit(r.get("artists"))
-    tracks = [t for t in r.get("tracklist") or [] if isinstance(t, dict) and (t.get("type_") or "track") in ("track", "index")]
+    tracks = _flatten_tracklist(r)
     positions = [(t.get("position") or "").strip() for t in tracks]
     numbers = _positions(tracks)
     wide = [e for e in r.get("extraartists") or [] if isinstance(e, dict)]
@@ -213,15 +354,20 @@ def release(r: dict) -> dict:
         extra = list(t.get("extraartists") or [])
         extra += [e for e in wide if not (e.get("tracks") or "").strip() or pos in _in_range(e["tracks"], positions)]
         c = credit(t.get("artists")) or album_credit
-        discs.setdefault(disc, []).append({
+        entry = {
             "position": num, "title": t.get("title") or "", "length": (_seconds(t.get("duration")) or 0) * 1000 or None,
             "artist-credit": c, "isrc": "", "relations": _relations(extra),
-        })
+        }
+        if t.get("_classical"):
+            entry["_classical"] = t["_classical"]
+        discs.setdefault(disc, []).append(entry)
     rel["media"] = _media(discs, rel.pop("_format", "") or "CD", "discogs")
-    for medium in rel["media"]:  # credits ride on each track's recording, where the matcher reads them
+    for medium in rel["media"]:  # credits and classical work info ride on each track's recording
         for track in medium["tracks"]:
             src = next(x for x in discs[medium["position"]] if x["position"] == track["position"])
             track["recording"]["relations"] = src["relations"]
+            if src.get("_classical"):
+                track["recording"]["_classical"] = src["_classical"]
     rel["track-count"] = sum(len(m["tracks"]) for m in rel["media"])
     names = [s for s in (r.get("styles") or []) + (r.get("genres") or []) if s]
     rel["genres"] = [{"name": n, "count": len(names) - i} for i, n in enumerate(dict.fromkeys(names))]
