@@ -662,8 +662,10 @@ def register(app, shared) -> None:
         return album
 
     def release_fingerprint(release: dict) -> dict[str, str]:
+        from codetta.core.musicbrainz import _work_movement_counts
         album = release_album(release)
-        return fingerprint((t.id, track_tags(release, t, album)) for t in release_tracks(release))
+        wc = _work_movement_counts(release)
+        return fingerprint((t.id, track_tags(release, t, album, work_counts=wc)) for t in release_tracks(release))
 
     def refresh_release(infos: list[FileInfo], given: str, fresh: bool) -> dict:
         """The release these files are tagged with; ``fresh`` asks MusicBrainz again (the dialog
@@ -699,9 +701,11 @@ def register(app, shared) -> None:
         summary = summarize(named)
         since, hand, held_total = None, {}, 0
         if body.refresh:
+            from codetta.core.musicbrainz import _work_movement_counts
             seen = refresh_store.seen(release["id"])
             raw_album = release_album(release)
-            now = fingerprint((t.id, track_tags(release, t, raw_album)) for t in release_tracks(release))
+            raw_wc = _work_movement_counts(release)
+            now = fingerprint((t.id, track_tags(release, t, raw_album, work_counts=raw_wc)) for t in release_tracks(release))
             since = changed_keys(seen, now) if seen is not None else None
             hand = hand_edits(*activity.history(), rels)
         # Load per-match automations and indexed embedded-art flags once per album instead of per track.
@@ -710,13 +714,15 @@ def register(app, shared) -> None:
         idx_stored = lib_index.stored(rels) if check_art else {}
         script_album: dict = {}  # what tagger scripts' $set_a keep, shared by this album's songs
         script_run: dict = {}
+        from codetta.core.musicbrainz import _work_movement_counts
+        named_wc = _work_movement_counts(named)
         paired_tags: dict[str, dict[str, list[str]]] = {}
         for rel in rels:
             if rel in errors:
                 continue
             tr = pairs[rel].track
             if tr and tr.id not in paired_tags:
-                paired_tags[tr.id] = track_tags(named, tr, album)
+                paired_tags[tr.id] = track_tags(named, tr, album, work_counts=named_wc)
         if not body.refresh and classical is not None and paired_tags and (wanted & {"composer", "grouping"}):
             try:
                 enriched = classical.enrich_tracks(named, paired_tags)

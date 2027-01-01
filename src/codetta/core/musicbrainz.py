@@ -1292,7 +1292,8 @@ def _work_movement_counts(rel: dict) -> dict[str, int]:
     return counts
 
 
-def track_tags(rel: dict, t: TrackRef, album: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
+def track_tags(rel: dict, t: TrackRef, album: dict[str, list[str]] | None = None,
+               *, work_counts: dict[str, int] | None = None) -> dict[str, list[str]]:
     """Every tag this release has for one track (empty values left out)."""
     tags = dict(album if album is not None else album_tags(rel))
     track, medium = t.track, t.medium
@@ -1340,7 +1341,8 @@ def track_tags(rel: dict, t: TrackRef, album: dict[str, list[str]] | None = None
                 tags[k] = [classical[k]]
         if classical.get("work") and (classical.get("movementname") or classical.get("movement")):
             if not tags.get("movementtotal"):
-                total = _work_movement_counts(rel).get(classical["work"], 0)
+                counts = work_counts if work_counts is not None else _work_movement_counts(rel)
+                total = counts.get(classical["work"], 0)
                 if total >= 2:
                     tags["movementtotal"] = [str(total)]
             tags["showmovement"] = ["1"]
