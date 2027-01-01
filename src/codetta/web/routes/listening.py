@@ -87,7 +87,7 @@ def _in_order(items: list, key, reverse: bool) -> list:
     """``items`` by ``key``, and those without one (None) last, whichever way round. Equals keep their order."""
     keyed = [(key(x), x) for x in items]
     have = sorted((kx for kx in keyed if kx[0] is not None), key=lambda kx: kx[0], reverse=reverse)
-    return [x for _k, x in have] + [x for _k, x in keyed if k is None]
+    return [x for _k, x in have] + [x for k, x in keyed if k is None]
 
 
 def _released(date: str, year: int | None) -> str | None:
