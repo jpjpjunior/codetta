@@ -51,7 +51,7 @@ function personRow(p, redraw) {
   return h("div", { class: "people-person" },
     h("div", { class: "people-top" },
       h("span", { class: "people-avatar", "aria-hidden": "true" }, (Array.from(p.username)[0] || "?").toUpperCase()),
-      h("span", { class: "switch-text" }, h("span", { class: "switch-title", translate: "no" }, p.username),
+      h("span", { class: "switch-text" }, h("span", { class: "switch-title", dir: "auto", translate: "no" }, p.username),
         h("span", { class: "switch-sub" }, when(p.last_seen))),
       h("span", { class: "people-actions" },
         h("button", { class: "btn small", type: "button", onclick: reset }, "New password"),
@@ -62,7 +62,7 @@ function personRow(p, redraw) {
 }
 
 function addForm(redraw) {
-  const name = h("input", { type: "text", maxlength: "64", required: true, autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Name" });
+  const name = h("input", { type: "text", maxlength: "64", required: true, dir: "auto", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Name" });
   const pass = passwordInput("First password");
   const err = h("div", { class: "error-box", role: "alert", hidden: true });
   const form = h("form", { class: "set-card people-add" },

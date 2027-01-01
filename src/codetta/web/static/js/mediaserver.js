@@ -59,7 +59,7 @@ function fields(d) {
     url.placeholder = PLACEHOLDER[kind];
     const passwordFields = () => [
       h("label", { class: "field" }, h("span", { class: "field-label" }, "Username"),
-        h("input", { name: "ms-user", type: "text", value: same ? d?.username || "" : "", maxlength: "200", disabled: locked.username,
+        h("input", { name: "ms-user", type: "text", value: same ? d?.username || "" : "", dir: "auto", maxlength: "200", disabled: locked.username,
           autocomplete: "off", spellcheck: "false", autocapitalize: "off", placeholder: kind === "lyrion" ? "Only with password protection on" : "" })),
       h("label", { class: "field" }, h("span", { class: "field-label" }, "Password"),
         h("input", { name: "ms-password", type: "password", maxlength: "500", disabled: locked.password, autocomplete: "off",
@@ -71,7 +71,7 @@ function fields(d) {
     }
     setKids(signIn, kind === "subsonic"
       ? [h("label", { class: "field" }, h("span", { class: "field-label" }, "Username"),
-          h("input", { name: "ms-user", type: "text", value: d?.username || "", maxlength: "200", disabled: locked.username,
+          h("input", { name: "ms-user", type: "text", value: d?.username || "", dir: "auto", maxlength: "200", disabled: locked.username,
             autocomplete: "off", spellcheck: "false", autocapitalize: "off" })),
         h("label", { class: "field" }, h("span", { class: "field-label" }, "Password"),
           h("input", { name: "ms-password", type: "password", maxlength: "500", disabled: locked.password, autocomplete: "off",

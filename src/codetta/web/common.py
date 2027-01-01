@@ -397,6 +397,7 @@ class OrganizeIn(BaseModel):
     recursive: bool = False  # ...and its subfolders
     pattern: str | None = Field(default=None, max_length=10_000)  # None: the saved pattern (a whole Picard script fits)
     library: str | None = Field(default=None, max_length=255)  # target library root for files outside a library
+    pattern_revision: str | None = Field(default=None, max_length=64)  # saved patterns shown in a preview
 
 
 class AutoActionsIn(BaseModel):

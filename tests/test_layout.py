@@ -106,13 +106,16 @@ def browser(request):
         b.close()
 
 
-@pytest.fixture(params=list(LAYOUTS))
-def page(request, browser, server):
-    name = request.param
+def _open_layout_page(browser, server, name, *, lang=None, locale=None):
     viewport, touch, app_mode = LAYOUTS[name]
-    ctx = browser.new_context(viewport=viewport, has_touch=touch)
+    context_args = {"viewport": viewport, "has_touch": touch}
+    if locale:
+        context_args["locale"] = locale
+    ctx = browser.new_context(**context_args)
     from codetta import __version__  # What's new already seen: it would open over everything
     ctx.add_init_script(f"try {{ localStorage.setItem('codetta-seen-version', '{__version__}') }} catch {{}}")
+    if lang:
+        ctx.add_init_script(f"try {{ if (!localStorage.getItem('codetta-lang')) localStorage.setItem('codetta-lang', '{lang}') }} catch {{}}")
     if app_mode:
         ctx.add_init_script("try { localStorage.setItem('codetta-layout', 'app') } catch {}")
     if browser.browser_type.name == "firefox":
@@ -135,6 +138,11 @@ def page(request, browser, server):
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(f"{server}/#/{ALBUM.replace(' ', '%20')}")
     pg.locator(".track-row:not(.head)").first.wait_for()
+    if lang:
+        # The catalog loads after the page; wait until the language is on screen.
+        pg.locator(f"html[lang='{lang}']").wait_for(state="attached")
+        if lang == "ar":
+            pg.locator("html[dir='rtl']").wait_for(state="attached")
     # First-run screens (welcome, what's new) aren't what this is about.
     pg.evaluate("document.querySelectorAll('dialog[open]').forEach((d) => d.close()); const w = document.getElementById('welcome'); if (w) w.hidden = true")
     # Play the first song, and let the bar finish arriving. The page settles first (its covers and
@@ -145,6 +153,30 @@ def page(request, browser, server):
     pg.locator(".now-playing:not([hidden])").wait_for()
     pg.wait_for_timeout(900)
     pg.layout = name
+    return ctx, pg, errors
+
+
+@pytest.fixture(params=list(LAYOUTS))
+def page(request, browser, server):
+    ctx, pg, errors = _open_layout_page(browser, server, request.param)
+    yield pg
+    assert not errors, errors
+    ctx.close()
+
+
+@pytest.fixture
+def rtl_page(request, browser, server):
+    """The same album page in Arabic, with the layout direction right to left."""
+    ctx, pg, errors = _open_layout_page(browser, server, request.param, lang="ar")
+    yield pg
+    assert not errors, errors
+    ctx.close()
+
+
+@pytest.fixture
+def rtl_locale_page(request, browser, server):
+    """Arabic picked from the browser's own language, with nothing saved in localStorage."""
+    ctx, pg, errors = _open_layout_page(browser, server, request.param, locale="ar")
     yield pg
     assert not errors, errors
     ctx.close()
@@ -191,6 +223,31 @@ def rect(locator) -> dict:
 
 def overlap(a: dict, b: dict) -> bool:
     return a["top"] < b["bottom"] and b["top"] < a["bottom"] and a["left"] < b["right"] and b["left"] < a["right"]
+
+
+def center_x(locator) -> float:
+    box = locator.bounding_box()
+    assert box, "it has no box on screen"
+    return box["x"] + box["width"] / 2
+
+
+def assert_inside_window(locator, pg, margin: float = 0.5) -> None:
+    r = rect(locator)
+    w = pg.viewport_size["width"]
+    assert r["left"] >= -margin and r["right"] <= w + margin, r
+
+
+def assert_no_horizontal_overflow(pg, where: str = "") -> None:
+    assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), where
+    assert pg.locator("#browser").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1"), where
+
+
+def open_settings_section(pg, section=None):
+    pg.evaluate("""async (section) => {
+      const src = document.querySelector('script[type=module]').src.replace(/app\\.js.*/, 'js/settings.js');
+      await (await import(src)).openSettings(section);
+    }""", section)
+    pg.locator("#settings-dialog[open]").wait_for()
 
 
 def player(pg):
@@ -517,6 +574,35 @@ def test_the_sleep_timer_opens_in_reach_and_shows_the_time_left(page):
     else:
         for b in page.locator("#player-dialog .ps-foot .ps-btn, #player-dialog .ps-controls .ps-btn").all():
             assert covered(b) == "", b.get_attribute("class")
+
+
+@pytest.mark.parametrize("page", ["phone"], indirect=True)
+def test_player_album_name_opens_its_home_page(page):
+    """From <album> in the full player opens the album's Home page, not its Library folder."""
+    page.locator(".np-info").click()
+    page.locator("#player-dialog .ps-from").wait_for()
+    page.locator("#player-dialog .ps-from").click()
+    end = time.time() + 6
+    while time.time() < end and not page.evaluate("location.hash").startswith("#yours/album/"):
+        page.wait_for_timeout(50)
+    assert page.evaluate("location.hash").startswith("#yours/album/")
+
+
+@pytest.mark.parametrize("page", ["phone", "desktop"], indirect=True)
+def test_four_choices_or_more_are_a_menu(page):
+    """Settings: up to three choices sit side by side, on one line; four or more are a drop-down."""
+    page.evaluate("""async () => { const src = document.querySelector('script[type=module]').src.replace(/app\\.js.*/, 'js/settings.js'); (await import(src)).openSettings('general'); }""")
+    menu = page.locator("#set-general select[aria-label='Album colours']")
+    menu.wait_for()
+    page.wait_for_timeout(400)
+    for seg in page.locator("#settings-dialog .segmented:visible").all():
+        tops = {round(b.bounding_box()["y"]) for b in seg.locator("button").all()}
+        assert seg.locator("button").count() <= 3 and len(tops) == 1
+    box, body = menu.bounding_box(), page.locator("#set-general").bounding_box()
+    assert covered(menu) == "" and box["x"] >= body["x"] and box["x"] + box["width"] <= body["x"] + body["width"]
+    assert box["height"] >= (44 if page.layout == "phone" else 30)
+    menu.select_option("gradient")
+    assert page.evaluate("() => localStorage.getItem('codetta-album-bg')") == "gradient"
 
 
 def test_album_colours_stay_behind_everything_and_go_when_you_leave(page):
@@ -1277,3 +1363,400 @@ def test_every_window_blurs_the_page_the_same(page):
     assert page.evaluate(window) == "blur(3px)"
     page.evaluate("document.querySelector('#confirm-dialog').close()")
     page.wait_for_function("() => getComputedStyle(document.querySelector('#settings-dialog')).filter === 'none'")
+
+
+# ---- Right-to-left layouts (Arabic) -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("rtl_page", ["phone", "desktop"], indirect=True)
+def test_rtl_language_sets_direction_and_persists(rtl_page):
+    """Arabic sets the page right to left, keeps the user's own text untouched, and survives a reload."""
+    pg = rtl_page
+    assert pg.evaluate("document.documentElement.dir") == "rtl"
+    assert pg.evaluate("document.documentElement.lang") == "ar"
+    assert pg.evaluate("getComputedStyle(document.documentElement).direction") == "rtl"
+    assert pg.locator("#tab-library span").first.text_content() == "المكتبة"
+    row = pg.locator(".track-row:not(.head)").first
+    assert row.locator(".main-text").first.text_content() == "Song 1"
+    assert row.locator(".main").first.get_attribute("translate") == "no"
+    assert row.locator(".col-artist").first.text_content() == "Northern Lights"
+    assert row.locator(".col-album").first.text_content() == "Quiet Harbour"
+    pg.reload()
+    pg.locator(".track-row:not(.head)").first.wait_for()
+    pg.locator("html[lang='ar'][dir='rtl']").wait_for(state="attached")
+    assert pg.locator("#tab-library span").first.text_content() == "المكتبة"
+
+
+@pytest.mark.parametrize("rtl_locale_page", ["phone"], indirect=True)
+def test_rtl_follows_the_browser_language(rtl_locale_page):
+    """With nothing saved, an Arabic browser gets Arabic and right-to-left from the start."""
+    pg = rtl_locale_page
+    assert pg.evaluate("document.documentElement.dir") == "rtl"
+    assert pg.evaluate("document.documentElement.lang") == "ar"
+    assert pg.evaluate("getComputedStyle(document.documentElement).direction") == "rtl"
+
+
+@pytest.mark.parametrize("rtl_page", ["phone", "desktop"], indirect=True)
+def test_rtl_language_picker_switches_direction(rtl_page):
+    """Choosing English in Settings switches the page back to left-to-right; Arabic switches it to right-to-left."""
+    pg = rtl_page
+    open_settings_section(pg, "general")
+    select = pg.locator("#set-lang-card select")
+    select.wait_for()
+    assert select.input_value() == "ar"
+    with pg.expect_navigation():
+        select.select_option("en")
+    pg.locator(".track-row:not(.head)").first.wait_for()
+    pg.wait_for_load_state("networkidle")
+    pg.locator("html[lang='en']").wait_for(state="attached")
+    assert pg.evaluate("getComputedStyle(document.documentElement).direction") == "ltr"
+    assert pg.locator("#tab-library span").first.text_content() == "Library"
+    open_settings_section(pg, "general")
+    pg.locator("#set-lang-card select").wait_for()
+    with pg.expect_navigation():
+        pg.locator("#set-lang-card select").select_option("ar")
+    pg.locator(".track-row:not(.head)").first.wait_for()
+    pg.wait_for_load_state("networkidle")
+    pg.locator("html[lang='ar'][dir='rtl']").wait_for(state="attached")
+    assert pg.evaluate("getComputedStyle(document.documentElement).direction") == "rtl"
+
+
+@pytest.mark.parametrize("rtl_page", ["phone", "phone-app", "tablet", "desktop"], indirect=True)
+def test_rtl_player_and_selection_bar_stay_usable(rtl_page):
+    """In right-to-left the player, selection bar and their buttons stay in the window and out of each other's way."""
+    pg = rtl_page
+    check_player(pg)
+    assert_no_horizontal_overflow(pg, "album")
+    assert_inside_window(player(pg), pg)
+    select_a_song(pg)
+    check_player(pg)
+    bar = pg.locator(".selection-bar")
+    assert not overlap(rect(bar), rect(player(pg))), (rect(bar), rect(player(pg)))
+    assert_inside_window(bar, pg)
+    for button in bar.locator("button:visible").all():
+        assert covered(button) == "", button.inner_text()
+    assert_no_horizontal_overflow(pg, "selection")
+    if os.environ.get("LAYOUT_SHOTS"):
+        pg.screenshot(path=os.path.join(os.environ["LAYOUT_SHOTS"], f"rtl-selection-{pg.layout}.png"))
+
+
+@pytest.mark.parametrize("rtl_page", ["tablet", "desktop-small", "desktop"], indirect=True)
+def test_rtl_track_rows_and_desktop_chrome_are_mirrored(rtl_page):
+    """Track columns run right to left; on a computer the sidebar is on the right with its border on the inside."""
+    pg = rtl_page
+    row = pg.locator(".track-row:not(.head)").first
+    num, title, dur = center_x(row.locator(".col-num")), center_x(row.locator(".col-title")), center_x(row.locator(".col-dur"))
+    assert num > title > dur, (num, title, dur)
+    assert row.locator(".col-title").evaluate("(el) => getComputedStyle(el).textAlign") == "right"
+    assert row.locator(".col-title").evaluate("""(el) => { const r = document.createRange(); r.selectNodeContents(el); return Math.abs(el.getBoundingClientRect().right - r.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight)); }""") < 2
+    if pg.layout in DESK:
+        side = pg.locator("#side")
+        side_box = side.bounding_box()
+        assert side_box and side_box["x"] + side_box["width"] / 2 > pg.viewport_size["width"] / 2
+        layout_box = pg.locator(".layout").bounding_box()
+        assert layout_box and layout_box["x"] + layout_box["width"] <= side_box["x"] + 1
+        borders = side.evaluate("(el) => [getComputedStyle(el).borderLeftWidth, getComputedStyle(el).borderRightWidth]")
+        assert borders[0] != "0px" and borders[1] == "0px", borders
+        assert covered(side.locator(".side-brand")) == "" and covered(side.locator(".side-link").first) == ""
+        rpanel = pg.locator("#rpanel")
+        if rpanel.is_visible():
+            panel_box = rpanel.bounding_box()
+            assert panel_box and panel_box["x"] + panel_box["width"] / 2 < pg.viewport_size["width"] / 2
+
+
+@pytest.mark.parametrize("rtl_page", ["phone", "tablet", "desktop"], indirect=True)
+def test_rtl_pages_do_not_overflow_horizontally(rtl_page):
+    """Arabic labels on the main pages and in Settings do not push controls past the window's edges."""
+    pg = rtl_page
+    assert_no_horizontal_overflow(pg, "album")
+    pg.evaluate("location.hash = '#/'")
+    pg.locator("#folders .folder").first.wait_for()
+    pg.wait_for_timeout(300)
+    assert pg.locator("#folders .folder .folder-name").first.evaluate("(el) => getComputedStyle(el).textAlign") == "right"
+    assert_no_horizontal_overflow(pg, "library")
+    pg.evaluate("location.hash = '#yours/songs'")
+    pg.locator("#tracks .track-row:not(.head)").first.wait_for()
+    pg.wait_for_timeout(300)
+    assert_no_horizontal_overflow(pg, "songs")
+    pg.evaluate("location.hash = '#yours/albums'")
+    pg.locator('[data-name="Quiet Harbour"]').first.wait_for()
+    pg.wait_for_timeout(300)
+    assert_no_horizontal_overflow(pg, "albums")
+    pg.evaluate("location.hash = '#activity'")
+    pg.locator(".al-search").wait_for()
+    pg.wait_for_timeout(300)
+    assert_no_horizontal_overflow(pg, "activity")
+    open_settings_section(pg, "general")
+    pg.locator("#set-lang-card").wait_for(state="visible")
+    pg.wait_for_timeout(400)
+    assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    assert_inside_window(pg.locator("#set-main"), pg)
+    assert pg.locator("#set-body").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
+    for card in pg.locator("#set-main .set-card:visible").all():
+        assert_inside_window(card, pg)
+    pg.keyboard.press("Escape")
+
+
+@pytest.mark.parametrize("rtl_page", ["phone", "desktop"], indirect=True)
+def test_rtl_menus_and_tooltips_stay_on_screen(rtl_page):
+    """Context menus and the "Favourited!" pill open in the window, not past the edge they used to point to."""
+    pg = rtl_page
+    last = pg.locator(".track-row:not(.head)").last
+    last.scroll_into_view_if_needed()
+    last.click(button="right")
+    menu = pg.locator(".ctx-menu:visible")
+    menu.wait_for()
+    assert_inside_window(menu, pg, margin=1)
+    for item in menu.locator("[role=menuitem]:visible, button:visible").all():
+        assert covered(item) == "", item.inner_text()
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(200)
+    pg.evaluate("location.hash = '#yours/songs'")
+    pg.locator("#tracks .track-row:not(.head)").first.wait_for()
+    pg.evaluate("""async () => {
+      const src = document.querySelector('script[type=module]').src.replace(/app\\.js.*/, 'js/yours.js');
+      (await import(src)).setMarkPlace('heart', 'right');
+    }""")
+    heart = pg.locator("#tracks .track-row:not(.head) .mark-slot.mark-heart .heart-btn.in-row").first
+    heart.wait_for()
+    heart.evaluate("(el) => el.classList.add('say')")
+    say = heart.locator(".heart-say")
+    say.wait_for(state="visible")
+    assert_inside_window(say, pg, margin=1)
+    assert covered(heart) == ""
+
+
+@pytest.mark.parametrize("rtl_page", ["phone", "desktop"], indirect=True)
+def test_rtl_settings_navigation_and_layout(rtl_page):
+    """Settings follows the reading direction: nav on the right, phone Back works, arrows and borders flip."""
+    pg = rtl_page
+    open_settings_section(pg)
+    if pg.layout.startswith("phone"):
+        nav = pg.locator(".set-nav")
+        item = pg.locator(".set-nav-list .set-nav-item").first
+        item.wait_for()
+        assert_inside_window(nav, pg)
+        assert covered(item) == ""
+        arrow = pg.locator("#set-lang-card select")
+        arrow.wait_for(state="attached")
+        style = arrow.evaluate("(el) => { const s = getComputedStyle(el); return { image: s.backgroundImage, pos: s.backgroundPosition, padLeft: s.paddingLeft }; }")
+        assert style["image"].find("315deg") != -1 and style["image"].find("225deg") != -1
+        assert style["image"].find("315deg") < style["image"].find("225deg")
+        assert "10px 50%" in style["pos"] and "5px 50%" in style["pos"]
+        assert style["padLeft"] != "0px"
+        item.click()
+        pg.locator("#settings-dialog.in-section").wait_for(state="attached")
+        assert_inside_window(pg.locator("#set-main"), pg)
+        nav_tx = pg.locator(".set-nav").evaluate("(el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).m41")
+        assert nav_tx > 0, nav_tx
+        back = pg.locator("#set-back")
+        assert covered(back) == "" and rect(back)["left"] >= 0 and rect(back)["right"] <= pg.viewport_size["width"]
+        flip = back.locator("svg").evaluate("(el) => getComputedStyle(el).transform")
+        assert flip != "none" and float(flip.split("(")[1].split(",")[0]) < 0, flip
+        back.click()
+        pg.locator("#settings-dialog:not(.in-section)").wait_for(state="attached")
+        rect(pg.locator(".set-nav"))
+        assert covered(pg.locator(".set-nav-list .set-nav-item").first) == ""
+        hidden_tx = pg.locator("#set-main").evaluate("(el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).m41")
+        assert hidden_tx < -50, hidden_tx
+    else:
+        pg.locator("#set-lang-card").wait_for(state="visible")
+        pg.wait_for_timeout(400)
+        arrow = pg.locator("#set-lang-card select")
+        style = arrow.evaluate("(el) => { const s = getComputedStyle(el); return { image: s.backgroundImage, pos: s.backgroundPosition, padLeft: s.paddingLeft }; }")
+        assert style["image"].find("315deg") != -1 and style["image"].find("225deg") != -1
+        assert style["image"].find("315deg") < style["image"].find("225deg")
+        assert "10px 50%" in style["pos"] and "5px 50%" in style["pos"]
+        assert style["padLeft"] != "0px"
+        account_name = pg.locator("#account-name")
+        assert account_name.get_attribute("dir") == "auto" and account_name.get_attribute("translate") == "no"
+        nav = pg.locator(".set-nav")
+        nav_box = nav.bounding_box()
+        assert nav_box and nav_box["x"] + nav_box["width"] / 2 > pg.viewport_size["width"] / 2
+        assert_inside_window(pg.locator(".set-main"), pg)
+        borders = nav.evaluate("(el) => [getComputedStyle(el).borderLeftWidth, getComputedStyle(el).borderRightWidth]")
+        assert borders[0] != "0px" and borders[1] == "0px", borders
+        assert pg.locator("#set-body").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
+    pg.keyboard.press("Escape")
+
+
+@pytest.mark.parametrize("rtl_page", ["phone", "desktop"], indirect=True)
+def test_rtl_account_menu_stays_in_the_window(rtl_page):
+    """The account quick-switch panel opens under the picture, inside the window, right to left."""
+    pg = rtl_page
+    pg.evaluate("""async () => {
+      const js = document.querySelector('script[type=module]').src.replace(/app\\.js.*/, 'js/');
+      const { state } = await import(js + 'state.js');
+      state.auth = { auth_enabled: true, username: 'Gavin', desktop: false, role: 'owner' };
+      const account = await import(js + 'account.js');
+      account.openAccount();
+    }""")
+    panel = pg.locator("#account-dialog[open] .cc-panel")
+    panel.wait_for()
+    pg.wait_for_timeout(650)
+    name = pg.locator("#cc-name")
+    assert name.get_attribute("dir") == "auto" and name.get_attribute("translate") == "no"
+    assert name.evaluate("(el) => [getComputedStyle(el).direction, getComputedStyle(el).textAlign]") == ["ltr", "right"]
+    assert name.evaluate("""(el) => { const r = document.createRange(); r.selectNodeContents(el); return el.getBoundingClientRect().right - r.getBoundingClientRect().right; }""") < 2
+    if os.environ.get("LAYOUT_SHOTS"):
+        pg.screenshot(path=os.path.join(os.environ["LAYOUT_SHOTS"], f"rtl-account-{pg.layout}.png"))
+    assert_inside_window(panel, pg, margin=1)
+    assert pg.locator("#account-dialog .cc-toggle:visible").count() >= 1
+    chevrons = pg.locator("#account-dialog .conn-toggle:visible > svg:last-child").evaluate_all(
+        "(els) => els.map((el) => getComputedStyle(el).transform)")
+    assert chevrons
+    for transform in chevrons:
+        assert transform != "none" and float(transform.split("(")[1].split(",")[0]) < 0, transform
+    for el in pg.locator("#account-dialog .cc-toggle:visible, #account-dialog .cc-row:visible, #account-dialog .cc-foot:visible").all():
+        assert_inside_window(el, pg, margin=1)
+    if pg.layout in DESK:
+        btn_box = pg.locator("#account-btn").bounding_box()
+        panel_box = panel.bounding_box()
+        assert panel_box and btn_box and abs(panel_box["x"] - btn_box["x"]) <= 12, (panel_box, btn_box)
+
+
+@pytest.mark.parametrize("rtl_page", ["phone", "desktop"], indirect=True)
+def test_rtl_make_a_mix_sheet_fits(rtl_page):
+    """The Make a mix sheet fits the window and keeps Save and Close reachable right to left."""
+    pg = rtl_page
+    pg.goto(pg.url.split("#")[0] + "#%02")
+    card = pg.locator(".make-mix").first
+    card.wait_for()
+    card.scroll_into_view_if_needed()
+    card.click()
+    save = pg.locator("#mm-foot .btn.primary")
+    save.wait_for()
+    pg.locator("#mm-dialog .mm-chip").first.wait_for()
+    pg.wait_for_timeout(600)
+    sheet = rect(pg.locator("#mm-dialog"))
+    assert sheet["top"] >= -0.5 and sheet["bottom"] <= sheet["h"] + 0.5, sheet
+    assert_inside_window(pg.locator("#mm-dialog"), pg)
+    assert covered(save) == "", "Save"
+    assert covered(pg.locator("#mm-dialog .sheet-head .icon-btn")) == "", "Close"
+    body = pg.locator("#mm-body")
+    assert body.evaluate("(el) => el.scrollHeight > el.clientHeight")
+    body.evaluate("(el) => { el.scrollTop = el.scrollHeight; }")
+    pg.wait_for_timeout(200)
+    assert covered(save) == ""
+    assert pg.locator("#mm-dialog").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
+    pg.keyboard.press("Escape")
+
+
+@pytest.mark.parametrize("rtl_page", ["phone"], indirect=True)
+def test_rtl_back_from_an_album_goes_up_and_never_loops(rtl_page):
+    """Back links keep pointing up the folder trail in Arabic, with the arrow flipped to point right."""
+    pg = rtl_page
+    pg.evaluate("location.hash = '#/Northern%20Lights/Quiet%20Harbour%20(2019)'")
+    back = pg.locator("#crumbs .crumb-back")
+    pg.wait_for_function("decodeURIComponent(location.hash).endsWith('Quiet Harbour (2019)')")
+    back.wait_for(state="visible")
+    arrow = back.evaluate("(el) => getComputedStyle(el, '::before').transform")
+    assert arrow != "none" and float(arrow.split("(")[1].split(",")[0]) < 0, arrow
+    seen = []
+    for _ in range(3):
+        if not back.count() or not back.is_visible():
+            break
+        seen.append(back.inner_text())
+        back.click()
+        pg.wait_for_timeout(500)
+    assert seen == ["Northern Lights", "المكتبة"], seen
+    assert pg.evaluate("location.hash") in ("#/", "")
+
+
+@pytest.mark.parametrize("rtl_page", ["phone", "desktop"], indirect=True)
+def test_rtl_a_to_z_scrubber_stays_clear_and_jumps(rtl_page):
+    """The A–Z scrubber stays in the window, clear of the player and the folder rows, and still jumps."""
+    pg = rtl_page
+    pg.evaluate("location.hash = '#/'")
+    bar = pg.locator(".az-scrubber")
+    bar.wait_for(state="visible")
+    pg.wait_for_timeout(400)
+    assert_inside_window(bar, pg)
+    for letter in ("#", "A", "M", "Z"):
+        assert covered(bar.locator(f"button[data-letter='{letter}']")) == "", letter
+    assert not overlap(rect(bar), rect(player(pg))), (rect(bar), rect(player(pg)))
+    row = pg.locator("#folders .folder").first
+    assert not overlap(rect(row), rect(bar)), (rect(row), rect(bar))
+    bar.locator("button[data-letter='Q']").click()
+    pg.wait_for_timeout(300)
+    seen = pg.locator("#browser").evaluate("""(el) => { const b = el.getBoundingClientRect();
+      const q = [...document.querySelectorAll('#folders .folder')].find((e) => e.querySelector('.folder-name').textContent.startsWith('Q'));
+      const r = q.getBoundingClientRect(); return r.top >= b.top - 1 && r.bottom <= b.bottom + 1; }""")
+    assert seen, "the first Q artist isn't on screen after tapping Q"
+
+
+@pytest.mark.parametrize("rtl_page", ["phone", "tablet"], indirect=True)
+def test_rtl_a_long_press_menu_takes_the_next_tap(rtl_page):
+    """A long press opens the song's menu in Arabic and its Select item still starts selection."""
+    pg = rtl_page
+    row = pg.locator(".track-row:not(.head)").nth(3).locator(".main-text")
+    box = row.bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    press = """([x, y, type]) => {
+      const el = document.elementFromPoint(x, y);
+      const init = {bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, pointerId: 7, pointerType: "touch", isPrimary: true, button: type === "contextmenu" ? 2 : 0};
+      el.dispatchEvent(type === "contextmenu" ? new MouseEvent(type, init) : new PointerEvent(type, init));
+    }"""
+    pg.evaluate(press, [x, y, "pointerdown"])
+    pg.wait_for_timeout(600)
+    pg.evaluate(press, [x, y, "contextmenu"])
+    pg.evaluate(press, [x, y, "pointerup"])
+    pg.wait_for_timeout(1000)
+    menu = pg.locator(".ctx-menu:visible")
+    assert menu.count() == 1
+    assert_inside_window(menu, pg, margin=1)
+    item = menu.locator("[role=menuitem]", has_text="تحديد")
+    item.wait_for()
+    item.tap()
+    pg.locator(".selection-bar:not([hidden])").wait_for(timeout=3000)
+
+
+@pytest.mark.parametrize("page", ["desktop"], indirect=True)
+def test_track_number_suggestion_counts_each_disc(page):
+    """On a multi-disc album in one folder, Track suggests the song's place on its own disc."""
+    page.evaluate("""async () => {
+      const at = (file) => new URL(file, document.querySelector('script[type=module]').src).href;
+      const { state } = await import(at('js/state.js'));
+      state.folder.tracks.forEach((t, i) => { t.partial = false; t.tags = { ...t.tags, discnumber: [String(i < 7 ? 1 : 2)] }; });
+      await (await import(at('js/editor.js'))).openEditor([state.folder.tracks[7].path]);
+    }""")
+    track = page.locator("#f-tracknumber")
+    track.wait_for()
+    track.focus()
+    page.locator(".suggest-item").first.wait_for()
+    assert page.locator(".suggest-item .suggest-value").first.text_content() == "1/7"
+    assert page.locator(".suggest-item .suggest-note").first.text_content() == "Position on disc 2"
+
+
+@pytest.mark.parametrize("page", ["phone", "desktop"], indirect=True)
+def test_organize_previews_and_applies_saved_patterns_by_default(page):
+    applied = []
+
+    def preview(route):
+        custom = route.request.post_data_json.get("pattern")
+        dst = "One-time/Song.flac" if custom == "One-time/{title}" else "Saved/Song.flac"
+        route.fulfill(json={"counts": {"move": 1, "same": 0}, "extras": 0, "retag": 0,
+                            "pattern_revision": None if custom else "saved-patterns",
+                            "moves": [{"src": f"{ALBUM}/song.flac", "dst": dst, "status": "move", "companions": []}]})
+
+    def apply(route):
+        applied.append(route.request.post_data_json)
+        route.fulfill(json={"moved": 1, "retagged": 0, "results": []})
+
+    page.route("**/api/organize/preview", preview)
+    page.route("**/api/organize/apply", apply)
+    page.evaluate("""async () => {
+      const src = document.querySelector('script[type=module]').src.replace(/app\\.js.*/, 'js/library.js');
+      await (await import(src)).openOrganize();
+    }""")
+    box = page.locator("#organize-dialog")
+    assert box.locator("#org-pattern").is_hidden()
+    box.get_by_text("Saved/Song.flac", exact=False).wait_for()
+    custom = box.get_by_role("checkbox", name="Use one custom pattern for this run")
+    custom.check()
+    box.locator("#org-pattern").fill("One-time/{title}")
+    box.get_by_text("One-time/Song.flac", exact=False).wait_for()
+    custom.uncheck()
+    box.get_by_text("Saved/Song.flac", exact=False).wait_for()
+    box.locator("#org-go").click()
+    box.wait_for(state="hidden")
+    assert applied == [{"folder": ALBUM, "recursive": False, "pattern_revision": "saved-patterns"}]

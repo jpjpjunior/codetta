@@ -271,6 +271,30 @@ def test_preview_moves_nothing(client):
     assert (client.music / "Downloads" / "track1.flac").exists()
 
 
+@pytest.mark.parametrize("total_key", ["disctotal", "totaldiscs"])
+def test_disc_one_uses_its_prefix_when_the_disc_count_is_separate(total_key, lib):
+    rel = "Downloads/song.flac"
+    touch(lib, rel)
+    track = src(rel, **{**ALBUM, "discnumber": "1", total_key: "2"})
+    move = plan_moves(lib, [track], DEFAULT_PATTERN)[0]
+    assert move.dst.endswith("/1-03 Test Track.flac")
+
+
+def test_old_id3_number_tags_count_for_organizing(tmp_path):
+    others = {k: v for k, v in ALBUM.items() if k not in ("tracknumber", "discnumber")}
+    track = Source("In/track.mp3", {
+        **{k: [v] for k, v in others.items()},
+        "id3_legacy_tracknumber": ["3"], "id3_legacy_tracktotal": ["10"],
+        "id3_legacy_discnumber": ["2"], "id3_legacy_disctotal": ["2"],
+    }, "mp3")
+    _song(tmp_path, "In/track.mp3")
+    move = plan_moves(tmp_path, [track], DEFAULT_PATTERN)[0]
+    assert move.dst == "Coda Collective/Fixture Album (2024)/2-03 Test Track.mp3"
+    assert render("{track}/{disc}/{totaltracks}/{totaldiscs}", track, multi_disc=True) == "03/2/10/2.mp3"
+    assert render("%tracknumber% - %title%", track, multi_disc=True) == "3 - Test Track.mp3"
+    assert render("%discnumber%/%tracknumber% - %title%", track, multi_disc=True) == "2/3 - Test Track.mp3"
+
+
 def test_apply_logs_and_undoes(client):
     res = client.post("/api/organize/apply", json={"folder": "Downloads"}).json()
     assert res["moved"] == 2 and res["failed"] == 0 and res["extras"] == 1

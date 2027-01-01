@@ -40,7 +40,7 @@ export async function favsyncSettings() {
 
   function form() {
     const url = isPerson() ? null : h("input", { type: "url", value: d.url || "", placeholder: "http://navidrome:4533", autocomplete: "off", spellcheck: "false", maxlength: "500", required: true });
-    const user = h("input", { type: "text", value: d.username || "", autocomplete: "off", autocapitalize: "none", spellcheck: "false", maxlength: "200", required: true });
+    const user = h("input", { type: "text", value: d.username || "", dir: "auto", autocomplete: "off", autocapitalize: "none", spellcheck: "false", maxlength: "200", required: true });
     const pass = h("input", { type: "password", autocomplete: "off", maxlength: "500", placeholder: d.on ? tr("Unchanged") : "", required: !d.on });
     const field = (label, input) => (input ? h("label", { class: "field" }, h("span", { class: "field-label" }, label), input) : null);
     const f = h("form", { class: "fs-form" }, field("Navidrome's address", url), field("Your username there", user), field("Your password there", pass),

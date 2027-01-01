@@ -4113,6 +4113,23 @@
   "Labels": "شركات التسجيل",
   "Filter by role": "تصفية حسب الدور",
   "No record labels in your tags yet.": "لا توجد شركات تسجيل في وسومك بعد.",
-  "Everything in your library with this credit": "كل ما في مكتبتك بهذا الدور"
+  "Everything in your library with this credit": "كل ما في مكتبتك بهذا الدور",
+  "Organize uses the saved pattern for each library unless you choose a custom pattern.": "يستخدم التنظيم النمط المحفوظ لكل مكتبة ما لم تختر نمطًا مخصصًا.",
+  "Use one custom pattern for this run": "استخدم نمطًا مخصصًا واحدًا لهذه المرة",
+  "Save as the main pattern": "احفظ كنمط رئيسي",
+  "The saved naming patterns changed. Review the new preview before moving files.": "تغيّرت أنماط التسمية المحفوظة. راجع المعاينة الجديدة قبل نقل الملفات.",
+  "Standardize ID3 track and disc numbers": "وحّد أرقام المقاطع والأقراص في ID3",
+  "Copy old TRACKNUMBER, TRACKTOTAL, DISCNUMBER and DISCTOTAL tags into standard ID3 fields. Leaves conflicting or incomplete numbers alone. FLAC and other Vorbis tags stay as they are.": "ينسخ الوسوم القديمة TRACKNUMBER وTRACKTOTAL وDISCNUMBER وDISCTOTAL إلى حقول ID3 القياسية. لا يغيّر الأرقام المتعارضة أو الناقصة، ويترك وسوم FLAC وVorbis الأخرى كما هي.",
+  "Old tags": "الوسوم القديمة",
+  "Remove after copying": "احذف بعد النسخ",
+  "Keep after copying": "احتفظ بعد النسخ",
+  "Tags changed while this action was running. Review the file and try again.": "تغيّرت الوسوم أثناء تنفيذ هذا الإجراء. راجع الملف وحاول مجددًا.",
+  "Position on disc {disc}": "الموضع على القرص {disc}",
+  "Old TRACKNUMBER tag": "وسم TRACKNUMBER القديم",
+  "Old TRACKTOTAL tag": "وسم TRACKTOTAL القديم",
+  "Old TOTALTRACKS tag": "وسم TOTALTRACKS القديم",
+  "Old DISCNUMBER tag": "وسم DISCNUMBER القديم",
+  "Old DISCTOTAL tag": "وسم DISCTOTAL القديم",
+  "Old TOTALDISCS tag": "وسم TOTALDISCS القديم"
  }
 }

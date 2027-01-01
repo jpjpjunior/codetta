@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from codetta.core.tagmap import ID3_FORMATS, ID3_LEGACY_NUMBERS
 from codetta.plugins.builtin.tidy import _title_case
 
 NAME = "Tag tools"
@@ -22,7 +23,7 @@ MULTI = ("genre", "artist", "albumartist", "artists", "albumartists", "composer"
 ALWAYS_KEPT = ("lyrics", "compilation", "itunesadvisory")  # plus replaygain_* / r128_* and the cover (not a text tag)
 KEEP_SETS = {
     "basics": ("title", "artist", "album", "albumartist", "tracknumber", "tracktotal", "totaltracks", "discnumber",
-               "disctotal", "totaldiscs", "date", "genre"),
+               "disctotal", "totaldiscs", "date", "genre") + tuple(f"id3_legacy_{k}" for k in ID3_LEGACY_NUMBERS),
 }
 KEEP_SETS["ids"] = KEEP_SETS["basics"] + ("originaldate", "releasetype", "releasestatus", "releasecountry", "label",
                                           "catalognumber", "barcode", "isrc", "media", "discsubtitle", "script")
@@ -149,6 +150,41 @@ def keep_only(tags: dict, o: dict) -> dict | None:
     return gone or None
 
 
+def standard_id3_numbers(tags: dict, options: dict) -> dict:
+    """Move legacy numbers into TRCK / TPOS when the values agree."""
+    changes = {}
+    for number_key, *total_keys in (("tracknumber", "tracktotal", "totaltracks"), ("discnumber", "disctotal", "totaldiscs")):
+        legacy_number = f"id3_legacy_{number_key}"
+        legacy_totals = [f"id3_legacy_{k}" for k in total_keys]
+        legacy = [k for k in (legacy_number, *legacy_totals) if tags.get(k)]
+        if not legacy:
+            continue
+        numbers, totals = {}, {}
+        for key in (number_key, *legacy):
+            values = tags.get(key)
+            if not values:
+                continue
+            shape = r"(\d{1,9})" if key in legacy_totals else r"(\d{1,9})(?:\s*/\s*(\d{1,9}))?"
+            m = re.fullmatch(shape, values[0].strip(), re.ASCII) if len(values) == 1 else None
+            if not m or any(int(part) == 0 for part in m.groups() if part is not None):
+                break
+            if key in legacy_totals:
+                totals.setdefault(int(m[1]), m[1])
+            else:
+                numbers.setdefault(int(m[1]), m[1])
+                if m[2]:
+                    totals.setdefault(int(m[2]), m[2])
+        else:
+            if len(numbers) != 1 or len(totals) > 1 or (totals and next(iter(numbers)) > next(iter(totals))):
+                continue
+            number = next(iter(numbers.values()))
+            total = next(iter(totals.values()), None)
+            changes[number_key] = f"{number}/{total}" if total else number
+            if options["legacy"] == "remove":
+                changes.update(dict.fromkeys(legacy))
+    return changes
+
+
 def setup(codetta) -> None:
     field_choice = {"id": "field", "label": "Tags", "choices": [["title", "Titles"], ["artist", "Artists"],
                                                                 ["album", "Albums"], ["genre", "Genres"], ["all", "All text tags"]]}
@@ -191,6 +227,16 @@ def setup(codetta) -> None:
         description="Drop repeated values in any tag (“Rock; rock; Pop” → “Rock; Pop”), ignoring capitals and spaces.",
         fields=["genre", "artist"],
         run=dedupe,
+    )
+    codetta.add_action(
+        id="standard-id3-numbers", label="Standardize ID3 track and disc numbers",
+        description="Copy old TRACKNUMBER, TRACKTOTAL, DISCNUMBER and DISCTOTAL tags into standard ID3 fields. "
+                    "Leaves conflicting or incomplete numbers alone. FLAC and other Vorbis tags stay as they are.",
+        formats=ID3_FORMATS,
+        fields=["tracknumber", "discnumber"],
+        options=[{"id": "legacy", "label": "Old tags", "choices": [
+            ["remove", "Remove after copying"], ["keep", "Keep after copying"]]}],
+        run=standard_id3_numbers,
     )
     codetta.add_action(
         id="keep-only", label="Keep only the essentials",

@@ -629,7 +629,7 @@ function renderHealth() {
 
 // ---- Organize: rename and move files from a pattern -------------------------------------------------
 
-const org = { settings: null, pattern: "", recursive: false, remember: false, preview: null, error: null, token: 0, timer: null, exTimer: null, example: null };
+const org = { settings: null, pattern: "", custom: false, recursive: false, remember: false, preview: null, body: null, error: null, token: 0, timer: null };
 const ORG_TOKENS = [
   ["Album artist", "{albumartist|artist}"], ["Artist", "{artist}"], ["Album", "{album}"], ["Year", "[ ({year})]"],
   ["Disc-track", "{disctrack}"], ["Track", "{track}"], ["Title", "{title}"], ["Genre", "{genre}"],
@@ -648,7 +648,8 @@ export async function openOrganize() {
     org.settings = await api("GET", "/api/organize/settings");
   } catch (err) { toast(err.message, "error"); return; }
   org.pattern = org.settings.pattern;
-  org.remember = false; // a pattern typed here is for this once, unless you tick "Remember this pattern"
+  org.custom = false;
+  org.remember = false; // a pattern typed here is for this once, unless you tick "Save as the main pattern"
   org.recursive = !state.folder?.tracks.length; // a folder of folders: include them
   org.preview = null;
   org.error = null;
@@ -1040,14 +1041,16 @@ export async function runTaggerScripts(target, label) {
 
 function orgPreview(delay = 300) {
   clearTimeout(org.timer);
+  const token = ++org.token;
+  const body = { ...orgTarget().body, ...(org.custom ? { pattern: org.pattern } : {}) };
   const go = $("#org-go");
   if (go) go.disabled = true;
   org.timer = setTimeout(async () => {
-    const token = ++org.token;
     try {
-      const res = await api("POST", "/api/organize/preview", { ...orgTarget().body, pattern: org.pattern });
+      const res = await api("POST", "/api/organize/preview", body);
       if (token !== org.token) return;
       org.preview = res;
+      org.body = { ...body, ...(res.pattern_revision ? { pattern_revision: res.pattern_revision } : {}) };
       org.error = null;
     } catch (err) {
       if (token !== org.token) return;
@@ -1062,17 +1065,26 @@ function renderOrganize() {
   const target = orgTarget();
   const field = patternField(org.pattern, org.settings.presets, (v) => { org.pattern = v; orgPreview(); }, org.settings.functions);
   field.input.id = "org-pattern";
+  const custom = h("div", { hidden: !org.custom }, field.el,
+    h("label", { class: "check" },
+      h("input", { type: "checkbox", checked: org.remember, onchange: (e) => { org.remember = e.target.checked; } }),
+      "Save as the main pattern"));
   setKids($("#organize-body"),
     h("p", { class: "mb-lead" }, `Rename and move the audio files in ${target.label} into folders from their tags. You'll see every move first, nothing is ever overwritten, and it can all be undone.`),
-    field.el,
+    h("p", { class: "hint" }, "Organize uses the saved pattern for each library unless you choose a custom pattern."),
+    h("label", { class: "check" },
+      h("input", { type: "checkbox", checked: org.custom, onchange: (e) => {
+        org.custom = e.target.checked;
+        custom.hidden = !org.custom;
+        if (org.custom) field.input.focus();
+        orgPreview(0);
+      } }), "Use one custom pattern for this run"),
+    custom,
     h("button", { class: "link-btn org-settings-link", type: "button", onclick: () => { closeDialog($("#organize-dialog")); openSettings("library", "set-pattern"); } },
       "Change the pattern Codetta uses by default in Settings"),
     target.folder && state.folder?.folders.length ? h("label", { class: "check" },
       h("input", { type: "checkbox", checked: org.recursive, onchange: (e) => { org.recursive = e.target.checked; orgPreview(0); } }),
       " Include subfolders") : null,
-    h("label", { class: "check" },
-      h("input", { type: "checkbox", checked: org.remember, onchange: (e) => { org.remember = e.target.checked; } }),
-      " Remember this pattern"),
     h("div", { class: "preview", id: "org-preview", "aria-live": "polite" }, h("p", { class: "loading" }, "Working out where everything goes…")));
   setKids($("#organize-foot"),
     h("span", { class: "spacer" }),
@@ -1087,6 +1099,7 @@ function renderOrganizePreview() {
   if (org.error) {
     setKids(box, h("div", { class: "error-box" }, org.error));
     go.disabled = true;
+    go.textContent = "Move";
     return;
   }
   const p = org.preview;
@@ -1129,13 +1142,15 @@ function renderOrganizePreview() {
 
 async function orgApply() {
   const go = $("#org-go");
+  if (go.disabled) return;
+  const body = org.body;
   go.disabled = true;
   go.textContent = "Moving…";
   try {
-    if (org.remember && org.pattern !== org.settings.pattern) {
-      try { await api("PUT", "/api/organize/settings", { pattern: org.pattern }); } catch { /* still organize */ }
+    if (org.remember && body.pattern !== undefined && body.pattern !== org.settings.pattern) {
+      try { await api("PUT", "/api/organize/settings", { pattern: body.pattern }); } catch { /* still organize */ }
     }
-    const res = await api("POST", "/api/organize/apply", { ...orgTarget().body, pattern: org.pattern });
+    const res = await api("POST", "/api/organize/apply", body);
     closeDialog($("#organize-dialog"));
     const failed = res.results.filter((r) => !r.ok);
     if (failed.length) toast(`Moved ${plural(res.moved, "file")}; ${failed.length} couldn't move: ${failed[0].error}`, "error");

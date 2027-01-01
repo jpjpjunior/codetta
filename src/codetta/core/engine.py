@@ -226,7 +226,8 @@ class MetadataEngine:
         )
 
     def update_tags(self, path: str | Path, changes: Mapping[str, TagValue],
-                    before: dict | None = None, batch: WriteBatch | None = None) -> TrackMetadata:
+                    before: dict | None = None, batch: WriteBatch | None = None, *,
+                    expected_tags: dict[str, list[str]] | None = None) -> TrackMetadata:
         """Apply ``changes`` to the tags of ``path`` and return the new metadata.
 
         ``changes`` maps tag names to new values. Tags not mentioned are left
@@ -252,6 +253,8 @@ class MetadataEngine:
         # Read under the file's lock: a save that finished a moment ago is in ``before`` (for undo).
         with _lock_for(path):
             original = self.load_metadata(path)  # validates path and format
+            if expected_tags is not None and original.tags != expected_tags:
+                raise MetadataError("Tags changed while this action was running. Review the file and try again.")
             if before is not None:
                 before["tags"] = original.tags  # the tags as they were (for undo), without reading the file twice
             normalized = {key.lower(): _normalize_value(value) for key, value in changes.items()}

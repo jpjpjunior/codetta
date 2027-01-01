@@ -348,6 +348,11 @@ EasyID3.RegisterTXXXKey("work", "WORK")
 EasyID3.RegisterTXXXKey("showmovement", "SHOWMOVEMENT")
 EasyID3.RegisterTXXXKey("script", "SCRIPT")
 EasyID3.RegisterTXXXKey("itunesadvisory", "ITUNESADVISORY")
+# Some taggers put Vorbis-style number fields in ID3's user-defined text frames.
+# Keep them distinct from the standard TRCK and TPOS fields so they can be reviewed and undone.
+ID3_LEGACY_NUMBERS = ("tracknumber", "tracktotal", "totaltracks", "discnumber", "disctotal", "totaldiscs")
+for _key in ID3_LEGACY_NUMBERS:
+    EasyID3.RegisterTXXXKey(f"id3_legacy_{_key}", _key.upper())
 EasyID3.RegisterTXXXKey("musicbrainz_albumcomment", "MusicBrainz Album Comment")
 EasyID3.RegisterTXXXKey("musicbrainz_albumartistcomment", "MusicBrainz Album Artist Comment")
 # ReplayGain as TXXX frames (what Picard, rsgain and foobar2000 write, and Navidrome reads),

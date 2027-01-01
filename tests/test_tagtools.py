@@ -4,6 +4,7 @@ import shutil
 
 import pytest
 from fastapi.testclient import TestClient
+from mutagen.id3 import ID3, TPOS, TRCK, TXXX
 
 from codetta.core.engine import MetadataEngine
 from codetta.plugins import PluginAPI, PluginError
@@ -106,6 +107,75 @@ def test_split_writes_separate_values(client):
     client.post("/api/actions/tagtools.split/run",
                 json={"folder": "Album", "options": {"field": "genre", "separator": ";"}, "dry_run": False})
     assert client.get("/api/track", params={"path": "Album/01.flac"}).json()["tags"]["genre"] == ["Rock", "Pop"]
+
+
+def test_standard_id3_numbers_preview_and_write(client):
+    flac = client.root / "Album/01.flac"
+    MetadataEngine().update_tags(flac, {"discnumber": "1", "disctotal": "2", "id3_legacy_tracktotal": "12"})
+    flac_before = flac.read_bytes()
+    song = client.root / "Album/02.mp3"
+    raw = ID3(song)
+    raw.add(TRCK(encoding=0, text=["03"]))
+    raw.delall("TPOS")
+    legacy = {"TRACKNUMBER": "3", "TRACKTOTAL": "12", "DISCNUMBER": "2", "DISCTOTAL": "3"}
+    for name, value in legacy.items():
+        raw.add(TXXX(encoding=0, desc=name, text=[value]))
+    raw.save(song)
+    api = "/api/actions/tagtools.standard-id3-numbers/run"
+    before = song.read_bytes()
+    preview = client.post(api, json={"folder": "Album"}).json()
+    assert preview["changing"] == 1 and preview["preview"][0]["path"] == "Album/02.mp3"
+    assert song.read_bytes() == before
+    assert client.post(api, json={"folder": "Album", "dry_run": False}).json()["changed"] == 1
+    raw = ID3(song)
+    assert raw["TRCK"].text == ["03/12"] and raw["TPOS"].text == ["2/3"]
+    assert all(f"TXXX:{name}" not in raw for name in legacy)
+    assert flac.read_bytes() == flac_before
+    entry = client.get("/api/activity", params={"limit": 1}).json()[0]
+    assert client.post(f"/api/activity/{entry['id']}/undo").status_code == 200
+    raw = ID3(song)
+    assert raw["TRCK"].text == ["03"] and "TPOS" not in raw
+    assert {name: raw[f"TXXX:{name}"].text[0] for name in legacy} == legacy
+
+
+def test_a_tag_action_does_not_overwrite_a_concurrent_edit(client, monkeypatch):
+    """Every action checks the tags it saw when planning; a file edited meanwhile is skipped, not overwritten."""
+    from codetta.core.plugins import PluginManager
+    real = PluginManager.run_action
+    raced = []
+
+    def run_action(self, action_id, tags, options=None):
+        out = real(self, action_id, tags, options)
+        if action_id == "tagtools.case" and not raced:
+            MetadataEngine().update_tags(client.root / "Album" / "01.flac", {"title": ["Edited meanwhile"]})
+            raced.append(1)
+        return out
+
+    monkeypatch.setattr(PluginManager, "run_action", run_action)
+    res = client.post("/api/actions/tagtools.case/run", json={
+        "folder": "Album", "options": {"field": "title", "style": "upper"}, "dry_run": False}).json()
+    assert res["changed"] == 1 and res["failed"] == 1
+    assert client.get("/api/track", params={"path": "Album/01.flac"}).json()["tags"]["title"] == ["Edited meanwhile"]
+    assert client.get("/api/track", params={"path": "Album/02.mp3"}).json()["tags"]["title"] == ["NIGHT DRIVE 2"]
+
+
+def test_standard_id3_numbers_leaves_conflicts_and_can_keep_old_tags(client):
+    song = client.root / "Album/02.mp3"
+    raw = ID3(song)
+    raw.add(TRCK(encoding=0, text=["3/12"]))
+    raw.add(TXXX(encoding=0, desc="TRACKTOTAL", text=["20"]))
+    raw.add(TPOS(encoding=0, text=["1"]))
+    raw.add(TXXX(encoding=0, desc="TOTALDISCS", text=["2"]))
+    raw.save(song)
+    api = "/api/actions/tagtools.standard-id3-numbers/run"
+    result = client.post(api, json={"paths": ["Album/02.mp3"], "dry_run": False, "options": {"legacy": "keep"}}).json()
+    assert result["changed"] == 1
+    raw = ID3(song)
+    assert raw["TRCK"].text == ["3/12"] and raw["TXXX:TRACKTOTAL"].text == ["20"]
+    assert raw["TPOS"].text == ["1/2"] and raw["TXXX:TOTALDISCS"].text == ["2"]
+    assert client.post(api, json={"paths": ["Album/02.mp3"]}).json()["preview"][0]["changes"] == [
+        {"key": "id3_legacy_totaldiscs", "old": "2", "new": ""},
+    ]
 
 
 def test_activity_says_what_changed_in_plain_words(client):

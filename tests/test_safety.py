@@ -47,6 +47,16 @@ def assert_untouched(path, before):
     assert leftovers == [], f"temp files left behind: {leftovers}"
 
 
+def test_a_tag_action_does_not_overwrite_an_intervening_edit(engine, fixture_copy):
+    path = fixture_copy("sample.mp3")
+    expected = engine.load_metadata(path).tags
+    engine.update_tags(path, {"tracknumber": "4/12"})
+    before = sha256(path)
+    with pytest.raises(MetadataError, match="Tags changed"):
+        engine.update_tags(path, {"tracknumber": "3/12"}, expected_tags=expected)
+    assert_untouched(path, before)
+
+
 def decodes_cleanly(path) -> bool:
     result = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", str(path), "-f", "null", "-"],

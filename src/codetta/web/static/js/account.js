@@ -181,9 +181,18 @@ export function placeAccount() {
   const phone = isPhone();
   const gutter = phone ? 8 : 12;
   const width = phone ? window.innerWidth - 2 * gutter : Math.min(420, window.innerWidth - 2 * gutter);
-  const right = phone ? gutter : Math.max(gutter, window.innerWidth - r.right);
   const top = Math.round(r.bottom + 10);
-  const left = window.innerWidth - right - width;
+  const rtl = document.documentElement.dir === "rtl";
+  let left;
+  if (phone) {
+    left = gutter;
+  } else if (rtl) {
+    left = Math.max(gutter, Math.min(r.left, window.innerWidth - gutter - width));
+  } else {
+    const rightEdge = Math.max(gutter, window.innerWidth - r.right);
+    left = Math.max(gutter, Math.min(window.innerWidth - rightEdge - width, window.innerWidth - gutter - width));
+  }
+  const right = window.innerWidth - left - width;
   d.style.setProperty("--cc-top", `${top}px`);
   d.style.setProperty("--cc-right", `${right}px`);
   d.style.setProperty("--cc-width", `${width}px`);

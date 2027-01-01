@@ -1,6 +1,9 @@
 """Organize: rename and move files from their tags."""
 from __future__ import annotations
 
+import hashlib
+import json
+
 from fastapi import HTTPException
 
 from codetta.core.artistrules import (
@@ -72,14 +75,18 @@ def register(app, shared) -> None:
     scripts_file = settings.config_dir / "tagger-scripts.json"
     artist_rules_file = settings.config_dir / "artist-rules.json"
 
-    def organize_plan(body: OrganizeIn) -> tuple[str, list[Move], list[Source]]:
+    def organize_plan(body: OrganizeIn) -> tuple[str, str | None, list[Move], list[Source]]:
         require_library()
         library_patterns: dict[str, str] = {}
+        revision = None
         try:
             if body.pattern is not None:
                 pattern = check_pattern(body.pattern)
             else:
                 pattern, library_patterns = load_patterns(pattern_file)
+                revision = hashlib.sha256(json.dumps((pattern, library_patterns), sort_keys=True).encode()).hexdigest()
+                if body.pattern_revision is not None and body.pattern_revision != revision:
+                    raise HTTPException(409, "The saved naming patterns changed. Review the new preview before moving files.")
         except PatternError as exc:
             raise HTTPException(422, str(exc)) from exc
         if body.folder is not None:
@@ -116,7 +123,7 @@ def register(app, shared) -> None:
                 m.status, m.reason = "error", "That library is read-only, so it stays where it is"
             elif m.status == "move" and lidarr.names_files(m.src):
                 m.status, m.reason = "lidarr", "Lidarr names the files in its folders, so it stays where it is"
-        return pattern, moves + errors, sources
+        return pattern, revision, moves + errors, sources
 
     @app.get("/api/organize/settings")
     def organize_settings() -> dict:
@@ -361,7 +368,7 @@ def register(app, shared) -> None:
     @app.post("/api/organize/preview")
     def organize_preview(body: OrganizeIn) -> dict:
         """Where each file would go. Nothing is moved."""
-        pattern, moves, sources = organize_plan(body)
+        pattern, revision, moves, sources = organize_plan(body)
         counts = {k: sum(m.status == k for m in moves) for k in ("move", "same", "keep", "lidarr", "conflict", "error")}
         # With tagger scripts or tag-mode artist rules on, Organize writes what they change in the tags too (#48, #70).
         scripts = enabled_scripts(scripts_file)
@@ -372,7 +379,7 @@ def register(app, shared) -> None:
             albums: dict = {}
             run: dict = {}
             retag = sum(1 for s in sources if s.rel in moving and _rule_and_script_changes(s, rules, scripts, albums.setdefault(album_key(s), {}), run))
-        return {"pattern": pattern, "counts": counts, "extras": sum(len(m.companions) for m in moves),
+        return {"pattern": pattern, "pattern_revision": revision, "counts": counts, "extras": sum(len(m.companions) for m in moves),
                 "retag": retag, "moves": [m.to_dict() for m in moves]}
 
     def write_script_tags(rels: list[str], errors: list) -> dict:
@@ -404,7 +411,7 @@ def register(app, shared) -> None:
     @app.post("/api/organize/apply")
     def organize_apply(body: OrganizeIn) -> dict:
         """Rename and move the files (and their extras). One undoable activity entry."""
-        pattern, moves, _ = organize_plan(body)
+        pattern, _, moves, _ = organize_plan(body)
         lib_roots = [f["name"] for f in library.own_folders()]
         results = apply_moves(library.resolve, moves, library_roots=lib_roots)
         moved = [pair for r in results if r.ok for pair in r.moved]

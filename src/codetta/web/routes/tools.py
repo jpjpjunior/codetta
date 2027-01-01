@@ -62,7 +62,7 @@ def register(app, shared) -> None:
             ids = json.loads(auto_file.read_text("utf-8")).get("actions") or []
         except (OSError, ValueError, AttributeError):
             return []
-        return [a for a in ids if isinstance(a, str) and a in plugins.actions]
+        return [a for a in ids if isinstance(a, str) and a in plugins.actions and not plugins.actions[a].options]
 
     def auto_changes(tags: dict[str, list[str]]) -> dict[str, tuple[list[str] | None, str]]:
         """What the automatic Actions change in a song's tags (as a match leaves them): {tag: (values or
@@ -126,33 +126,41 @@ def register(app, shared) -> None:
         """Run an action (built-in or from a plugin) on tracks. ``dry_run`` (the default) shows
         what would change; otherwise it writes, as one undoable activity entry."""
         require_library()
-        if action_id not in plugins.actions:
+        action = plugins.actions.get(action_id)
+        if action is None:
             raise HTTPException(404, "That action isn't available (is its plugin turned on?).")
         targets = _unique(body.paths) if body.paths else (
             audio_files(library, body.folder.strip("/"), False, MAX_PATHS_PER_REQUEST) if body.folder is not None else [])
         if not targets:
             raise HTTPException(422, "Choose some songs or a folder.")
         plan, preview, unreadable = {}, [], 0
+        expected_tags = {}
         for rel in targets:
             try:
-                tags = engine.load_metadata(library.resolve(rel)).tags
+                meta = engine.load_metadata(library.resolve(rel))
             except (MetadataError, LibraryPathError, OSError):
                 unreadable += 1
                 continue
+            if action.formats and meta.format not in action.formats:
+                continue
+            tags = meta.tags
             try:
                 changes = plugins.run_action(action_id, tags, body.options)
             except ActionError as exc:
                 raise HTTPException(422, str(exc)) from exc
             if changes:
                 plan[rel] = changes
+                if not body.dry_run:
+                    expected_tags[rel] = tags
                 if len(preview) < 200:
                     preview.append({"path": rel, "changes": [{"key": k, "old": "; ".join(tags.get(k, [])),
                                                               "new": "; ".join(v or [])} for k, v in changes.items()]})
         out = {"tracks": len(targets), "changing": len(plan), "unreadable": unreadable, "preview": preview}
         if body.dry_run or not plan:
             return out
-        label = plugins.actions[action_id].label
-        done, failed = apply_per_file(plan, f"{label}: 1 song" if len(plan) == 1 else f"{label}: {len(plan)} songs")
+        label = action.label
+        done, failed = apply_per_file(plan, f"{label}: 1 song" if len(plan) == 1 else f"{label}: {len(plan)} songs",
+                                      expected_tags=expected_tags)
         return {**out, "changed": len(done), "failed": len(failed), "errors": failed[:20]}
 
     @app.post("/api/tags/from-names")

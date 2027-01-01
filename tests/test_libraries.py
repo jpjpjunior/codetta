@@ -388,6 +388,14 @@ def test_each_library_can_have_its_own_naming_pattern(tmp_path, monkeypatch):
         assert one["moves"][0]["dst"] == "Library One/First Light/01 - Ana Lund Song.flac"
         two = c.post("/api/organize/preview", json={"folder": "Library Two/Bo Reyes/unsorted"}).json()
         assert two["moves"][0]["dst"] == "Library Two/Bo Reyes/Night Bus/Bo Reyes - Bo Reyes Song.flac"
+        scope = {"folder": "", "recursive": True}
+        both = c.post("/api/organize/preview", json=scope).json()
+        destinations = {m["dst"] for m in both["moves"]}
+        assert destinations == {one["moves"][0]["dst"], two["moves"][0]["dst"]}
+        moved = c.post("/api/organize/apply", json={**scope, "pattern_revision": both["pattern_revision"]}).json()
+        assert {m["dst"] for m in moved["results"] if m["ok"]} == destinations
+        entry = c.get("/api/activity", params={"limit": 1}).json()[0]
+        assert c.post(f"/api/activity/{entry['id']}/undo").json()["undone"] == 2
 
         # A pattern typed in Organize for this one run overrides them all.
         once = c.post("/api/organize/preview", json={
@@ -404,6 +412,9 @@ def test_each_library_can_have_its_own_naming_pattern(tmp_path, monkeypatch):
             "Library One": "", "Library Two": "",
         }}).json()
         assert all(x["pattern"] == "" for x in cleared["libraries"])
+        stale = c.post("/api/organize/apply", json={**scope, "pattern_revision": both["pattern_revision"]})
+        assert stale.status_code == 409
+        assert (lib1 / "Ana Lund/messy_album/track.flac").exists()
         one = c.post("/api/organize/preview", json={"folder": "Library One/Ana Lund/messy_album"}).json()
         assert one["moves"][0]["dst"] == "Library One/Ana Lund/First Light (2022)/01 Ana Lund Song.flac"
 

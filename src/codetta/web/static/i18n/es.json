@@ -4231,6 +4231,23 @@
   "Labels": "Sellos",
   "Filter by role": "Filtrar por rol",
   "No record labels in your tags yet.": "Todavía no hay sellos discográficos en tus etiquetas.",
-  "Everything in your library with this credit": "Todo en tu biblioteca con este crédito"
+  "Everything in your library with this credit": "Todo en tu biblioteca con este crédito",
+  "Organize uses the saved pattern for each library unless you choose a custom pattern.": "Organizar usa el patrón guardado de cada biblioteca, salvo que elijas un patrón personalizado.",
+  "Use one custom pattern for this run": "Usar un solo patrón personalizado esta vez",
+  "Save as the main pattern": "Guardar como patrón principal",
+  "The saved naming patterns changed. Review the new preview before moving files.": "Los patrones de nombres guardados cambiaron. Revisa la nueva vista previa antes de mover los archivos.",
+  "Standardize ID3 track and disc numbers": "Estandarizar números de pista y disco en ID3",
+  "Copy old TRACKNUMBER, TRACKTOTAL, DISCNUMBER and DISCTOTAL tags into standard ID3 fields. Leaves conflicting or incomplete numbers alone. FLAC and other Vorbis tags stay as they are.": "Copia las etiquetas antiguas TRACKNUMBER, TRACKTOTAL, DISCNUMBER y DISCTOTAL a los campos estándar de ID3. Respeta los números contradictorios o incompletos. Las etiquetas de FLAC y otras etiquetas Vorbis se conservan.",
+  "Old tags": "Etiquetas antiguas",
+  "Remove after copying": "Eliminar después de copiar",
+  "Keep after copying": "Conservar después de copiar",
+  "Tags changed while this action was running. Review the file and try again.": "Las etiquetas cambiaron mientras se ejecutaba la acción. Revisa el archivo y vuelve a intentarlo.",
+  "Position on disc {disc}": "Posición en el disco {disc}",
+  "Old TRACKNUMBER tag": "Etiqueta TRACKNUMBER antigua",
+  "Old TRACKTOTAL tag": "Etiqueta TRACKTOTAL antigua",
+  "Old TOTALTRACKS tag": "Etiqueta TOTALTRACKS antigua",
+  "Old DISCNUMBER tag": "Etiqueta DISCNUMBER antigua",
+  "Old DISCTOTAL tag": "Etiqueta DISCTOTAL antigua",
+  "Old TOTALDISCS tag": "Etiqueta TOTALDISCS antigua"
  }
 }

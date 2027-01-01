@@ -2,6 +2,21 @@
 
 All notable changes to Codetta. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.25.8 (2026-12-31)
+
+- **Right-to-left fixes in Match.** The matching dialog's text, field differences and split Match button line up properly in Arabic. Thanks to [Music47ell](https://github.com/Music47ell) ([#79](https://github.com/gavndev/codetta/pull/79)).
+
+## 0.25.7 (2026-12-31)
+
+- **Organize uses your saved library patterns.** Preview a mixed selection with each library's own naming rules, or choose one custom pattern for that run. Disc prefixes also work when the disc count is in a separate tag, and track and disc numbers in old ID3 text tags work too. ([#77](https://github.com/gavndev/codetta/issues/77))
+- **Standardize ID3 track and disc numbers.** Preview moving legacy number tags into the standard ID3 fields under Actions. Conflicting numbers stay as they are, and Activity can undo the change.
+- **Better track suggestions.** On a multi-disc album kept in one folder, Track's suggestion counts each disc's songs separately, so disc 2 starts at 1 instead of at the disc 1 count.
+- **Fixed:** a tag action run in one tab no longer overwrites a song that was edited in another tab while the preview was open, and a failed Organize preview resets its button instead of leaving “Moving…”.
+- **Fixed:** `%tracknumber%` and `%discnumber%` placeholders in Organize patterns read the old ID3 `TRACKNUMBER` and `DISCNUMBER` tags too.
+- **Fixed:** the album name in the player opens the album’s Home page, not its Library folder.
+- **Settings:** choices with four or more options use a drop-down, while up to three stay side by side.
+- **Right-to-left fixes.** Accounts, menus, settings, lists and the player line up properly in Arabic, and the layout stays inside the window. Thanks to [Music47ell](https://github.com/Music47ell) ([#78](https://github.com/gavndev/codetta/pull/78)).
+
 ## 0.25.6 (2026-12-29)
 
 - **Arabic.** Codetta's page can now be read in Arabic, right to left, picked in **Settings → General → Language** or by following the browser's language.

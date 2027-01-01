@@ -329,6 +329,9 @@ const OTHER_LABELS = {
   replaygain_album_gain: "ReplayGain album gain", replaygain_album_peak: "ReplayGain album peak",
   replaygain_track_gain: "ReplayGain track gain", replaygain_track_peak: "ReplayGain track peak",
   encoder: "Encoder", encodedby: "Encoded by",
+  id3_legacy_tracknumber: "Old TRACKNUMBER tag", id3_legacy_tracktotal: "Old TRACKTOTAL tag",
+  id3_legacy_totaltracks: "Old TOTALTRACKS tag", id3_legacy_discnumber: "Old DISCNUMBER tag",
+  id3_legacy_disctotal: "Old DISCTOTAL tag", id3_legacy_totaldiscs: "Old TOTALDISCS tag",
 };
 
 export function fieldLabel(key) {
@@ -434,15 +437,30 @@ const SMART_KEYS = new Set([
   "discsubtitle", "compilation", "mood", "language", "copyright", "grouping",
 ]);
 
+/** The disc a song belongs to (1, 2…), also reading the old ID3 text tag; "" when it has none. */
+function trackDisc(t) {
+  const raw = (t.tags?.discnumber || t.tags?.id3_legacy_discnumber || [])[0] || "";
+  const m = String(raw).match(/\d+/);
+  return m ? String(Number(m[0])) : "";
+}
+
 /** Values other tracks in this folder use for ``key``: [{ value, note }], most common first. */
 function folderSuggestions(key) {
   const tracks = (state.folder?.tracks || []).filter((t) => !t.error);
   if (key === "tracknumber") {
-    // Suggest the track's position in the folder (files are in natural name order).
+    // Suggest the track's position among its disc's songs (files are in natural name order).
     const ed = state.editor;
     if (!ed || ed.paths.length !== 1) return [];
-    const i = tracks.findIndex((t) => t.path === ed.paths[0]);
-    return i < 0 ? [] : [{ value: `${i + 1}/${tracks.length}`, note: "Position in folder" }];
+    const me = tracks.find((t) => t.path === ed.paths[0]);
+    if (!me) return [];
+    const disc = trackDisc(me), discs = new Set(tracks.map(trackDisc).filter(Boolean));
+    const group = disc && discs.size > 1 ? tracks.filter((t) => trackDisc(t) === disc) : tracks;
+    const i = group.findIndex((t) => t.path === me.path);
+    if (i < 0) return [];
+    return [{
+      value: `${i + 1}/${group.length}`,
+      note: disc && discs.size > 1 ? tr("Position on disc {disc}", { disc }) : "Position in folder",
+    }];
   }
   if (!SMART_KEYS.has(key)) return [];
   const counts = new Map();

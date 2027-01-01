@@ -4,7 +4,7 @@
 import { $, ask, closeDialog, h, icon, ownShape, openDialog, playOut, reducedMotion, replay, setKids } from "./dom.js";
 import { api } from "./api.js";
 import { THUMB, els, first, fmtDuration, state, toast, isListener } from "./state.js";
-import { discInfo, navigate, visibleTracks } from "./browse.js";
+import { YOURS, discInfo, navigate, visibleTracks } from "./browse.js";
 import { artUrlFor, openEditor } from "./editor.js";
 import { artistButton } from "./artists.js";
 import { heartButton } from "./hearts.js";
@@ -2155,9 +2155,17 @@ function psBuild() {
   e.cover.addEventListener("click", () => { const t = player.track; if (t?.art) openCoverView(artUrlFor(t), { title: first(t, "album") }); });
   e.title = h("strong", { class: "ps-title", dir: "auto" });
   e.artist = h("span", { class: "ps-artist", dir: "auto" });
-  e.from = h("button", { class: "link-btn ps-from", type: "button", onclick: () => {
-    const folder = trackFolder(player.track);
-    closeDialog($("#player-dialog")); if (folder != null) navigate(folder);
+  e.from = h("button", { class: "link-btn ps-from", type: "button", onclick: async () => {
+    const t = player.track;
+    if (!t) return;
+    const folder = trackFolder(t);
+    let id = null;
+    if (folder != null) {
+      try { id = (await api("GET", `/api/yours/album-of?path=${encodeURIComponent(folder)}`)).id; } catch { /* use its folder */ }
+    }
+    closeDialog($("#player-dialog"));
+    if (id) navigate(`${YOURS}album:${id}`);
+    else if (folder != null) navigate(folder);
   } });
   e.seek = h("input", { class: "np-seek ps-seek", type: "range", min: "0", max: "1000", value: "0", step: "1", "aria-label": "Position in the song" });
   e.seek.addEventListener("input", () => { player.seeking = true; });

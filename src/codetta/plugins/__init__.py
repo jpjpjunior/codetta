@@ -57,6 +57,7 @@ class Action:
     plugin: str
     fields: tuple[str, ...] = field(default_factory=tuple)  # the tags it reads/changes (shown to people)
     options: tuple[Option, ...] = field(default_factory=tuple)  # choices it asks for; run(tags, options) then
+    formats: frozenset[str] = frozenset()  # restrict a manual action to these audio formats
 
     def chosen(self, given: dict | None) -> dict[str, str]:
         """The options to run with: what was picked if it's one of the choices, else each default."""
@@ -78,7 +79,8 @@ class PluginAPI:
         self._register = register
 
     def add_action(self, *, id: str, label: str, run: Callable, description: str = "",  # noqa: A002
-                   fields: list[str] | tuple[str, ...] = (), options: list[dict] | tuple = ()) -> None:
+                   fields: list[str] | tuple[str, ...] = (), options: list[dict] | tuple = (),
+                   formats: frozenset[str] = frozenset()) -> None:
         if not id or not id.replace("-", "").replace("_", "").isalnum() or len(id) > 40:
             raise PluginError(f"Action id {id!r}: use letters, numbers, - and _ (up to 40)")
         if not callable(run):
@@ -90,4 +92,4 @@ class PluginAPI:
                 raise PluginError(f"Action {id!r}: each option needs an id and at least one choice")
             opts.append(Option(str(o["id"]), str(o.get("label") or o["id"])[:60], choices))
         self._register(Action(f"{self.plugin_id}.{id}", str(label)[:60], str(description)[:300], run, self.plugin_id,
-                              tuple(str(f).lower() for f in fields), tuple(opts)))
+                              tuple(str(f).lower() for f in fields), tuple(opts), formats))

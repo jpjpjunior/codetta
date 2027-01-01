@@ -55,6 +55,11 @@ def _tagger_scripts(c):
         {"name": "Tidy", "script": "$delete(comment)$set(title,$upper(%title%))$setmulti(mood,Calm; Late)"}]})
 
 
+def _legacy_id3_numbers(c):
+    song = next(f for f in _files(c) if f.endswith(".mp3"))
+    c.engine.update_tags(c.music / song, {"tracknumber": "2", "id3_legacy_tracktotal": "6"})
+
+
 # (name, how to set the stage first or None, the request: method, url or a function of the client, body)
 def _cue_album(c):
     """The FLAC as one "album" of two tracks, with its cue sheet."""
@@ -111,6 +116,8 @@ STEPS = [
                             {"folder": F, "options": {"field": "genre", "separator": ";"}, "dry_run": False})),
     ("join values", None, ("POST", "/api/actions/tagtools.join/run", {"folder": F, "dry_run": False})),
     ("remove duplicates", None, ("POST", "/api/actions/tagtools.dedupe/run", {"folder": F, "dry_run": False})),
+    ("standardize ID3 numbers", _legacy_id3_numbers,
+     ("POST", "/api/actions/tagtools.standard-id3-numbers/run", {"folder": F, "dry_run": False})),
     ("keep only essentials", None, ("POST", "/api/actions/tagtools.keep-only/run", {"folder": F, "dry_run": False})),
     ("add an animated cover", None, ("VIDEO", None, None)),
     ("quick import into a folder", None, ("QUICKIMPORT", None, None)),

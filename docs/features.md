@@ -907,6 +907,9 @@ Organize, Auto-match (with names and folders on) and the inbox all use it.
 With more than one library inside the music folder, each library can have a pattern of its own
 right under it; leave one empty to use the default. Files inside a library use that library's
 pattern, and stay inside their own library unless its pattern names another one or uses `{library}`.
+In Organize, check **Use one custom pattern for this run** to override the saved patterns for
+the whole selection. **Save as the main pattern** keeps the custom pattern as the fallback
+for libraries without a pattern of their own.
 
 You see every move before anything happens. Codetta never overwrites a file:
 if a name is taken, that file is listed and left alone. Lyrics files
@@ -948,6 +951,10 @@ the top of the list, press **Edit**, change the field (or its **×**) and save.
   duplicate values** and **Keep only the essentials** (covers, lyrics and
   ReplayGain always stay). Some ask for a choice first, like which tags or
   which separator.
+- **Standardize ID3 track and disc numbers** under Actions copies legacy ID3 text tags
+  such as `TXXX:TRACKNUMBER` and `TXXX:DISCTOTAL` into the standard `TRCK` and `TPOS` fields.
+  Preview the changes and choose whether to keep the old tags after copying.
+  Conflicting values and files with Vorbis comments stay as they are. Activity can undo the change.
 - **Save covers as files** (an album's ⋯ menu, or a folder's): writes each
   album's embedded cover as `cover.jpg` (or `folder.jpg` / `front.jpg`; PNG
   covers stay PNG) in the album folder, for apps that look for an image file.
