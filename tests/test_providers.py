@@ -158,4 +158,60 @@ def test_busy_and_unreachable_answers_are_marked_worth_retrying(monkeypatch):
     monkeypatch.setattr(providers._opener, "open", down)
     with pytest.raises(ProviderError) as err:
         providers.http_get("https://musicbrainz.org/ws/2/x", "UA", service="MusicBrainz")
-    assert err.value.transient and err.value.retry_after is None
+    assert err.value.transient and err.value.retry_after is None and err.value.timed_out is True
+
+
+def test_http_get_supports_gzip_and_marks_504_timed_out(monkeypatch):
+    import email.message
+    import gzip
+    import io
+    import urllib.error
+
+    from codetta.core import providers
+
+    seen_headers = {}
+
+    class FakeResp(io.BytesIO):
+        def __init__(self, body: bytes, enc: str = ""):
+            super().__init__(body)
+            self.headers = email.message.Message()
+            if enc:
+                self.headers["Content-Encoding"] = enc
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    payload = b'{"ok": true, "items": [1, 2, 3]}'
+    compressed = gzip.compress(payload)
+
+    def ok_gzip(req, timeout):
+        seen_headers.clear()
+        seen_headers.update(dict(req.header_items()))
+        return FakeResp(compressed, enc="gzip")
+
+    monkeypatch.setattr(providers._opener, "open", ok_gzip)
+    assert providers.http_get("https://musicbrainz.org/ws/2/x", "UA", service="MusicBrainz") == payload
+    assert seen_headers.get("Accept-encoding") == "gzip"
+
+    # Images don't ask for gzip.
+    providers.http_get("https://coverartarchive.org/x", "UA", accept="image/*", service="CAA")
+    assert "Accept-encoding" not in seen_headers
+
+    # Oversized gzip payload is rejected by max_bytes.
+    big = gzip.compress(b"x" * 2048)
+    monkeypatch.setattr(providers._opener, "open", lambda req, timeout: FakeResp(big, enc="gzip"))
+    with pytest.raises(ProviderError, match="unexpectedly large"):
+        providers.http_get("https://musicbrainz.org/ws/2/x", "UA", max_bytes=512, service="MusicBrainz")
+
+    # HTTP 504 sets status=504 and timed_out=True.
+    def gw_timeout(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 504, "Gateway Timeout", email.message.Message(), None)
+
+    monkeypatch.setattr(providers._opener, "open", gw_timeout)
+    with pytest.raises(ProviderError) as err:
+        providers.http_get("https://musicbrainz.org/ws/2/x", "UA", service="MusicBrainz")
+    assert err.value.transient and err.value.status == 504 and err.value.timed_out is True
+

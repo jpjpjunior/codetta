@@ -835,3 +835,79 @@ def test_a_big_inbox_is_still_remembered_when_its_filed():
         mb.search(f"Album {n}", "Someone")
     asked = len(fake.urls)
     assert mb.release(REL) == first and len(fake.urls) == asked
+
+
+def test_release_steps_down_inc_on_504_timeout_and_caches_fallback():
+    """Heavy full-inc releases that 504/time out on MusicBrainz step down to SLIM then CORE
+    instead of retrying the same giant query 3 times, and cache the result for Preview -> Apply."""
+    from codetta.core.musicbrainz import RELEASE_INC_CORE, RELEASE_INC_SLIM
+
+    seen_incs = []
+
+    def flaky_heavy(url):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+        inc = q.get("inc", "")
+        seen_incs.append(inc)
+        if "work-level-rels" in inc:
+            raise ProviderError("MusicBrainz is busy right now.", transient=True, status=504, timed_out=True)
+        if "work-rels" in inc:
+            raise ProviderError("MusicBrainz is busy right now.", transient=True, status=504, timed_out=True)
+        return ALBUM
+
+    mb = MusicBrainz(flaky_heavy, min_interval=0, sleep=lambda s: None)
+    got = mb.release(REL)
+    assert got["id"] == REL
+    assert len(seen_incs) == 3
+    assert "work-level-rels" in seen_incs[0]
+    assert seen_incs[1] == RELEASE_INC_SLIM
+    assert seen_incs[2] == RELEASE_INC_CORE
+    assert mb.recently_busy is True
+    # Subsequent call (e.g. Apply right after Preview) hits cache with zero network requests.
+    assert mb.release(REL)["id"] == REL
+    assert len(seen_incs) == 3
+
+
+def test_concurrent_same_url_calls_only_fetch_once():
+    """Re-checking cache inside _rate_lock deduplicates concurrent callers asking for the same URL."""
+    import threading
+
+    calls = []
+    entered = threading.Event()
+    proceed = threading.Event()
+
+    def slow_fetch(url):
+        calls.append(url)
+        entered.set()
+        proceed.wait(timeout=5)
+        return ALBUM
+
+    mb = MusicBrainz(slow_fetch, min_interval=0)
+    results = []
+    t1 = threading.Thread(target=lambda: results.append(mb.release(REL)))
+    t2 = threading.Thread(target=lambda: results.append(mb.release(REL)))
+    t1.start()
+    assert entered.wait(timeout=2)
+    t2.start()
+    proceed.set()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert len(results) == 2 and len(calls) == 1
+
+
+def test_retry_budget_stops_before_proxy_timeout():
+    """A request that already burned most of the wall-clock budget won't start another slow retry."""
+    now = [0.0]
+    calls = []
+
+    def slow_fail(url):
+        calls.append(url)
+        now[0] += 18.0
+        raise ProviderError("MusicBrainz is busy right now.", transient=True, status=503)
+
+    mb = MusicBrainz(slow_fail, min_interval=0, clock=lambda: now[0],
+                     sleep=lambda s: now.__setitem__(0, now[0] + s))
+    with pytest.raises(ProviderError):
+        mb.search("Slow Album", "Artist")
+    # 1st try took 18s + 2s backoff -> 2nd try took 18s (total 38s >= MAX_CALL_SECONDS) -> stops instead of 3rd try.
+    assert len(calls) == 2
+

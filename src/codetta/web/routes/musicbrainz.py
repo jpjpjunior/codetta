@@ -5,6 +5,7 @@ import functools
 import logging
 import re
 import threading
+import time
 import urllib.parse
 from collections import OrderedDict
 from collections.abc import Iterable
@@ -344,6 +345,7 @@ def register(app, shared) -> None:
             album = song[0]  # nothing found as a song: it may be a single of the same name
         fs = file_signals(infos)
         exact_hit = False
+        search_started = time.monotonic()
         try:
             if body.release.strip():
                 found = [get_release(mb_release_id(body.release))]
@@ -396,8 +398,11 @@ def register(app, shared) -> None:
 
         # 2. Full-album release-group edition drill-down: Lucene's top 10 hits often miss the specific
         # pressing matching your track/disc count or edition preferences (format/country). Skipped when
-        # an exact barcode/catno pressing already hit (saves a full MusicBrainz round-trip).
-        if not body.release.strip() and not exact_hit and connections.enabled("musicbrainz") and len(infos) > 1 and candidates:
+        # an exact barcode/catno pressing already hit, or when MusicBrainz is already slow/busy.
+        if (not body.release.strip() and not exact_hit and connections.enabled("musicbrainz")
+                and len(infos) > 1 and candidates
+                and not getattr(mb, "recently_busy", False)
+                and (time.monotonic() - search_started) <= 8.0):
             mb_cands = [c for c in candidates if c["source"] == "musicbrainz" and c.get("release_group")]
             top = max(mb_cands, key=lambda c: c["score"]) if mb_cands else None
             if top and (not album or similarity(album, top["title"]) >= 0.7) and (not artist or similarity(artist, top["artist"]) >= 0.7):
@@ -842,7 +847,7 @@ def register(app, shared) -> None:
         # Fast path: top candidate is already confident with tight track lengths OR an exact barcode/catno match.
         if exact and (best_diff <= 3.0 or (best_fit >= 0.96 and best_diff <= 4.0) or best_sig["barcode"] or best_sig["catno"]):
             return best, proposal, files, True
-        if best.get("single") or len(candidates) <= 1 or max_tries <= 1:
+        if best.get("single") or len(candidates) <= 1 or max_tries <= 1 or getattr(mb, "recently_busy", False):
             return best, proposal, files, exact
 
         best_ed = edition_fit(best, editions.prefs, len(rels))

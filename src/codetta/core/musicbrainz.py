@@ -50,6 +50,14 @@ RELEASE_INC = "+".join((
     "artist-credits", "aliases", "labels", "recordings", "release-groups", "media", "isrcs", "genres",
     "artist-rels", "recording-level-rels", "work-rels", "work-level-rels",
 ))
+# Lighter fallback tiers when MusicBrainz returns 504 / times out on large box sets or classical releases.
+RELEASE_INC_SLIM = "+".join((
+    "artist-credits", "labels", "recordings", "release-groups", "media", "isrcs", "genres",
+    "artist-rels", "work-rels",
+))
+RELEASE_INC_CORE = "+".join((
+    "artist-credits", "labels", "recordings", "release-groups", "media", "isrcs", "genres",
+))
 
 # MusicBrainz relationship type -> Codetta tag (as Picard maps them).
 CREDIT_TYPES = {
@@ -323,8 +331,11 @@ def credit_ids(credits: list | None) -> list[str]:
 Fetcher = Callable[[str], object]  # url -> parsed JSON, or None for 404
 RETRY_WAITS = (2.0, 4.0)  # seconds before the 2nd and 3rd try when MusicBrainz is busy or slow
 MAX_RETRY_WAIT = 15.0  # never wait longer than this for one "Retry-After"
+MAX_CALL_SECONDS = 38.0  # stay safely under typical 60 s reverse-proxy timeouts
+BUSY_COOLDOWN = 12.0  # ease off slightly for a few seconds right after a 503/504/timeout
+BUSY_EXTRA_INTERVAL = 0.5  # extra seconds between requests while MusicBrainz is visibly overloaded
 CACHED_ANSWERS = 500  # enough for an inbox of a hundred albums, looked up now and filed later
-MB_TIMEOUT = 20  # big releases with credits can take MusicBrainz well over 8 seconds
+MB_TIMEOUT = 15  # 15 s per attempt; large releases step down cleanly on timeout instead of stalling 60 s+
 
 
 class Stopped(Exception):
@@ -360,8 +371,34 @@ class MusicBrainz:
         self._clock, self._sleep = clock, sleep
         self._rate_lock = threading.Lock()
         self._last = -1e9
+        self._busy_until = -1e9
         self._cache: OrderedDict[str, bytes] = OrderedDict()  # url -> the answer as packed JSON (a tenth of the memory)
         self._cache_lock = threading.Lock()
+
+    @property
+    def recently_busy(self) -> bool:
+        """True right after MusicBrainz returned a 503/504/429 or timed out, so optional secondary
+        lookups (like release-group drill-downs) can back off instead of piling on."""
+        return self._clock() < self._busy_until
+
+    def _url(self, path: str, params: dict[str, str]) -> str:
+        return f"{self.base}/{path}?{urllib.parse.urlencode({**params, 'fmt': 'json'})}"
+
+    def _cache_get(self, url: str) -> tuple[bool, object]:
+        with self._cache_lock:
+            kept = self._cache.get(url)
+            if kept is not None:
+                self._cache.move_to_end(url)
+                return True, json.loads(zlib.decompress(kept))
+        return False, None
+
+    def _cache_put(self, url: str, data: object) -> None:
+        packed = zlib.compress(json.dumps(data).encode(), 3)
+        with self._cache_lock:
+            self._cache[url] = packed
+            self._cache.move_to_end(url)
+            while len(self._cache) > CACHED_ANSWERS:
+                self._cache.popitem(last=False)
 
     def _pause(self, seconds: float) -> None:
         event = _stop.get()
@@ -370,38 +407,46 @@ class MusicBrainz:
         elif event.wait(seconds):
             raise Stopped
 
-    def _get(self, path: str, params: dict[str, str], fresh: bool = False) -> object:
-        url = f"{self.base}/{path}?{urllib.parse.urlencode({**params, 'fmt': 'json'})}"
-        with self._cache_lock:
-            kept = None if fresh else self._cache.get(url)
-            if kept is not None:
-                self._cache.move_to_end(url)
-        if kept is not None:
-            return json.loads(zlib.decompress(kept))
+    def _get(self, path: str, params: dict[str, str], fresh: bool = False, *, stop_on_timeout: bool = False) -> object:
+        url = self._url(path, params)
+        if not fresh:
+            hit, cached = self._cache_get(url)
+            if hit:
+                return cached
+        started = self._clock()
         with self._rate_lock:  # one request at a time, at most one per min_interval
+            if not fresh:
+                # Re-check cache once we hold the lock so duplicate concurrent callers reuse the first answer.
+                hit, cached = self._cache_get(url)
+                if hit:
+                    return cached
             for attempt in range(1, len(RETRY_WAITS) + 2):
-                wait = self._last + self.min_interval - self._clock()
+                interval = self.min_interval + (BUSY_EXTRA_INTERVAL if self.min_interval > 0 and self.recently_busy else 0.0)
+                wait = self._last + interval - self._clock()
                 if wait > 0:
                     self._pause(wait)
                 check_stopped()
                 try:
                     data = self.fetch(url)
+                    self._last = self._clock()
                     break
                 except ProviderError as exc:
+                    self._last = self._clock()
                     check_stopped()
+                    if getattr(exc, "transient", False):
+                        self._busy_until = self._last + BUSY_COOLDOWN
                     # Busy (503/429), timed out or dropped: MusicBrainz is often briefly overloaded.
-                    # Back off (as long as it asks, within reason) and try again, a few times.
+                    # On heavy release queries, a 504/timeout steps down immediately instead of retrying the same query.
+                    if stop_on_timeout and getattr(exc, "timed_out", False):
+                        raise
                     if not getattr(exc, "transient", False) or attempt > len(RETRY_WAITS):
                         raise
                     asked = getattr(exc, "retry_after", None)
-                    self._pause(min(MAX_RETRY_WAIT, asked) if asked else RETRY_WAITS[attempt - 1])
-                finally:
-                    self._last = self._clock()
-        packed = zlib.compress(json.dumps(data).encode(), 3)
-        with self._cache_lock:
-            self._cache[url] = packed
-            while len(self._cache) > CACHED_ANSWERS:
-                self._cache.popitem(last=False)
+                    backoff = min(MAX_RETRY_WAIT, asked) if asked else RETRY_WAITS[attempt - 1]
+                    if self._last - started + backoff >= MAX_CALL_SECONDS:
+                        raise
+                    self._pause(backoff)
+            self._cache_put(url, data)
         return data
 
     def search(self, album: str, artist: str = "", limit: int = 10) -> list[dict]:
@@ -474,10 +519,25 @@ class MusicBrainz:
 
     def release(self, mbid: str, fresh: bool = False) -> dict:
         """A release with everything Codetta writes; ``fresh`` asks MusicBrainz again even when
-        it was fetched a moment ago (a refresh wants today's answer)."""
+        it was fetched a moment ago (a refresh wants today's answer). On a 504 / timeout from
+        MusicBrainz (common on huge box sets or classical releases), automatically steps down to
+        lighter ``inc`` joins so the album still loads cleanly."""
         if not MBID_RE.match(mbid or ""):
             raise ProviderError("That isn't a MusicBrainz release ID.")
-        data = self._get(f"release/{mbid}", {"inc": RELEASE_INC}, fresh)
+        path = f"release/{mbid}"
+        tiers = (RELEASE_INC, RELEASE_INC_SLIM, RELEASE_INC_CORE)
+        data = None
+        for idx, inc in enumerate(tiers):
+            is_last = idx == len(tiers) - 1
+            try:
+                data = self._get(path, {"inc": inc}, fresh, stop_on_timeout=not is_last)
+                if idx > 0 and data is not None:
+                    # Cache under the primary URL too so Preview -> Apply doesn't re-hit the timing-out full join.
+                    self._cache_put(self._url(path, {"inc": RELEASE_INC}), data)
+                break
+            except ProviderError as exc:
+                if not getattr(exc, "timed_out", False) or is_last:
+                    raise
         if data is None:
             raise ProviderError("MusicBrainz doesn't have that release (it may have been merged or removed).")
         if not isinstance(data, dict) or not isinstance(data.get("media"), list):
