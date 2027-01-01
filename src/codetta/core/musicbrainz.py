@@ -78,6 +78,7 @@ FIELD_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("ids", "MusicBrainz IDs & ISRC", ("musicbrainz_albumid", "musicbrainz_releasegroupid", "musicbrainz_trackid",
                                        "musicbrainz_releasetrackid", "musicbrainz_artistid",
                                        "musicbrainz_albumartistid", "musicbrainz_workid", "isrc")),
+    ("classical", "Classical (work & movement)", ("work", "movementname", "movement", "movementtotal", "showmovement", "grouping")),
     ("genre", "Genre (community tags)", ("genre",)),
 )
 DEFAULT_OFF = frozenset({"genre"})
@@ -1141,6 +1142,156 @@ def album_tags(rel: dict) -> dict[str, list[str]]:
     return tags
 
 
+_ROMAN_NUMERALS = {
+    "i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10,
+    "xi": 11, "xii": 12, "xiii": 13, "xiv": 14, "xv": 15, "xvi": 16, "xvii": 17, "xviii": 18,
+    "xix": 19, "xx": 20, "xxi": 21, "xxii": 22, "xxiii": 23, "xxiv": 24, "xxv": 25, "xxvi": 26,
+    "xxvii": 27, "xxviii": 28, "xxix": 29, "xxx": 30,
+}
+_MOV_PREFIX_RE = re.compile(
+    r"^(?:no\.?\s*(\d{1,3})\s*[:.\-]\s*|([ivxlcdm]{1,6}|\d{1,3})(?:\s*[.\-:\)]\s+|\s+-\s+))(.*)$",
+    re.IGNORECASE,
+)
+_MOV_TEMPO_RE = re.compile(
+    r"^(?:allegro|allegretto|adagio|andante|andantino|largo|larghetto|lento|moderato|presto|prestissimo|"
+    r"vivace|scherzo|menuetto|minuet|finale|rondo|overture|ouverture|prelude|prélude|fugue|kyrie|gloria|"
+    r"credo|sanctus|benedictus|agnus\s+dei|requiem|dies\s+irae|aria|recitativo|chorus|act\s+[ivx\d]+|"
+    r"scene\s+[ivx\d]+|part\s+[ivx\d]+|movement\s+[ivx\d]+|var(?:iation)?\.?\s*\d+|no\.?\s*\d+)\b",
+    re.IGNORECASE,
+)
+_CLASSICAL_GENRES = frozenset({
+    "classical", "baroque", "romantic", "early romantic", "late romantic", "renaissance", "medieval",
+    "opera", "chamber", "chamber music", "orchestral", "symphony", "concerto", "sonata", "choral",
+    "early music", "modern classical", "contemporary classical", "neoclassical", "art song", "lieder",
+    "sacred", "oratorio", "cantata", "keyboard", "solo instrumental",
+})
+_CLASSICAL_WORK_RE = re.compile(
+    r"\b(?:op\.?\s*\d+|bwv\s*\d+|k\.?\s*\d+|kv\.?\s*\d+|hob\.?|woo\s*\d+|rv\s*\d+|d\.?\s*\d+|s\.?\s*\d+|"
+    r"hwv\s*\d+|twv\s*\d+|symphon(?:y|ie)|concerto|sonat(?:a|e|ina)|quartet|quintet|sextet|octet|trio|"
+    r"suite|partita|prelude|fugue|overture|mass\s+in|requiem|cantata|oratorio|serenade|nocturne|"
+    r"etude|étude|mazurka|waltz\s+in|rhapsody|fantasia|variations|divertimento|string\s+quartet)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_movement_prefix(text: str) -> tuple[str, str]:
+    """Split a leading Roman/Arabic movement number from a movement title:
+    ``"IV. Presto"`` -> ``("4", "Presto")``; ``"Allegro"`` -> ``("", "Allegro")``."""
+    t = (text or "").strip()
+    m = _MOV_PREFIX_RE.match(t)
+    if not m:
+        return "", t
+    num_raw = (m.group(1) or m.group(2) or "").strip()
+    rest = (m.group(3) or "").strip()
+    if not rest:
+        return "", t
+    if num_raw.isdigit():
+        num_int = int(num_raw)
+        return (str(num_int), rest) if 1 <= num_int <= 999 else ("", t)
+    roman = _ROMAN_NUMERALS.get(num_raw.lower())
+    return (str(roman), rest) if roman else ("", t)
+
+
+def _split_colon_work(title: str) -> tuple[str, str, str] | None:
+    """Split ``"Symphony No. 9, op. 125: I. Allegro"`` -> ``("Symphony No. 9, op. 125", "Allegro", "1")``."""
+    t = (title or "").strip()
+    if ": " not in t:
+        return None
+    left, right = t.split(": ", 1)
+    left, right = left.strip(), right.strip()
+    if len(left) < 3 or not right:
+        return None
+    num, mov_name = _parse_movement_prefix(right)
+    if num or _MOV_TEMPO_RE.match(right):
+        return left, mov_name, num
+    return None
+
+
+def _release_is_classical(rel: dict) -> bool:
+    rg = rel.get("release-group") or {}
+    genres = [g.get("name", "") for g in (rel.get("genres") or rg.get("genres") or []) if isinstance(g, dict)]
+    return any(g.strip().lower() in _CLASSICAL_GENRES for g in genres if g)
+
+
+def _extract_classical_work(rel: dict, rec: dict, *, has_conductor: bool = False) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Extract classical work/movement info (and any inherited parent-work credits) for one recording."""
+    out: dict[str, str] = {}
+    parent_credits: dict[str, list[str]] = {}
+
+    raw_classical = rec.get("_classical")
+    if isinstance(raw_classical, dict):
+        for k in ("work", "movementname", "movement", "movementtotal", "grouping"):
+            val = str(raw_classical.get(k) or "").strip()
+            if val:
+                out[k] = val
+
+    classical_rel = _release_is_classical(rel) or has_conductor
+    for r in rec.get("relations") or []:
+        if not isinstance(r, dict) or r.get("target-type") != "work" or r.get("type") != "performance":
+            continue
+        work = r.get("work") or {}
+        work_title = str(work.get("title") or "").strip()
+        parent_rel = next(
+            (pr for pr in (work.get("relations") or [])
+             if isinstance(pr, dict) and pr.get("target-type") == "work"
+             and pr.get("type") == "parts" and pr.get("direction") == "backward"
+             and isinstance(pr.get("work"), dict) and str(pr["work"].get("title") or "").strip()),
+            None,
+        )
+        if parent_rel is not None:
+            parent_work = parent_rel["work"]
+            parent_title = str(parent_work.get("title") or "").strip()
+            for k, v in _credits(parent_work.get("relations")).items():
+                parent_credits.setdefault(k, []).extend(v)
+            if not out.get("work"):
+                out["work"] = parent_title
+            mov_raw = work_title
+            if mov_raw.casefold().startswith(parent_title.casefold()):
+                suffix = mov_raw[len(parent_title):].lstrip(" :-\u2013\u2014").strip()
+                if suffix:
+                    mov_raw = suffix
+            parsed_num, mov_name = _parse_movement_prefix(mov_raw)
+            order = parent_rel.get("ordering-key")
+            mov_num = str(order) if isinstance(order, int) and order > 0 else parsed_num
+            if mov_name and not out.get("movementname"):
+                out["movementname"] = mov_name
+            if mov_num and not out.get("movement"):
+                out["movement"] = mov_num
+            break
+        if work_title and not out.get("work"):
+            split = _split_colon_work(work_title)
+            if split:
+                w, mn, mnum = split
+                out["work"] = w
+                if mn and not out.get("movementname"):
+                    out["movementname"] = mn
+                if mnum and not out.get("movement"):
+                    out["movement"] = mnum
+                break
+            if classical_rel or _CLASSICAL_WORK_RE.search(work_title):
+                out["work"] = work_title
+                break
+
+    return out, parent_credits
+
+
+def _work_movement_counts(rel: dict) -> dict[str, int]:
+    """Count tracks belonging to each multi-movement work across a release."""
+    counts: dict[str, int] = {}
+    for m in rel.get("media") or []:
+        if not isinstance(m, dict):
+            continue
+        for tr in m.get("tracks") or []:
+            if not isinstance(tr, dict):
+                continue
+            rec = tr.get("recording") or {}
+            info, _ = _extract_classical_work(rel, rec)
+            w = info.get("work")
+            if w and (info.get("movementname") or info.get("movement")):
+                counts[w] = counts.get(w, 0) + 1
+    return counts
+
+
 def track_tags(rel: dict, t: TrackRef, album: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
     """Every tag this release has for one track (empty values left out)."""
     tags = dict(album if album is not None else album_tags(rel))
@@ -1164,7 +1315,7 @@ def track_tags(rel: dict, t: TrackRef, album: dict[str, list[str]] | None = None
         "isrc": _unique(rec.get("isrcs") or []),
     })
     # Credits: the release's own (apply to every track), the recording's, and
-    # the composer/lyricist of the work it performs.
+    # the composer/lyricist of the work (and parent work) it performs.
     credit_map: dict[str, list[str]] = {}
     for source in (_credits(rel.get("relations")), _credits(rec.get("relations"))):
         for k, v in source.items():
@@ -1177,10 +1328,23 @@ def track_tags(rel: dict, t: TrackRef, album: dict[str, list[str]] | None = None
                 work_ids.append(work["id"])
             for k, v in _credits(work.get("relations")).items():
                 credit_map.setdefault(k, []).extend(v)
+    classical, parent_credits = _extract_classical_work(rel, rec, has_conductor=bool(credit_map.get("conductor")))
+    for k, v in parent_credits.items():
+        credit_map.setdefault(k, []).extend(v)
     for k, v in credit_map.items():
         tags[k] = _unique(v)
     tags["musicbrainz_workid"] = _unique(work_ids)
-    if rel.get("_source"):  # Deezer / iTunes: never written as MusicBrainz IDs
+    if classical:
+        for k in ("work", "movementname", "movement", "movementtotal", "grouping"):
+            if classical.get(k):
+                tags[k] = [classical[k]]
+        if classical.get("work") and (classical.get("movementname") or classical.get("movement")):
+            if not tags.get("movementtotal"):
+                total = _work_movement_counts(rel).get(classical["work"], 0)
+                if total >= 2:
+                    tags["movementtotal"] = [str(total)]
+            tags["showmovement"] = ["1"]
+    if rel.get("_source"):  # Deezer / iTunes / Discogs: never written as MusicBrainz IDs
         tags = {k: v for k, v in tags.items() if not k.startswith("musicbrainz_")}
     return _without_placeholders({k: _unique(v) for k, v in tags.items() if _unique(v)})
 
