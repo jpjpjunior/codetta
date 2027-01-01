@@ -16,6 +16,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -30,14 +31,18 @@ class ProviderError(Exception):
 
     ``transient``: worth trying again shortly (busy, timed out, connection dropped);
     ``retry_after``: seconds the service asked us to wait, if it said;
-    ``code``: the service's own error number, if it gave one (AcoustID's 21 = "needs the user's key")."""
+    ``code``: the service's own error number, if it gave one (AcoustID's 21 = "needs the user's key");
+    ``status``: HTTP status code when the server answered with an HTTP error;
+    ``timed_out``: True on HTTP 504 or a socket/read timeout (useful for stepping down heavy queries)."""
 
     def __init__(self, message: str, *, transient: bool = False, retry_after: float | None = None,
-                 code: int | None = None) -> None:
+                 code: int | None = None, status: int | None = None, timed_out: bool = False) -> None:
         super().__init__(message)
         self.transient = transient
         self.retry_after = retry_after
         self.code = code
+        self.status = status
+        self.timed_out = timed_out
 
 
 def _retry_after(exc: urllib.error.HTTPError) -> float | None:
@@ -126,6 +131,21 @@ def _named(service: str) -> str:
     return service[:1].upper() + service[1:]
 
 
+def _decompress_gzip(raw: bytes, max_bytes: int, service: str) -> bytes:
+    """Decompress a gzip response while enforcing ``max_bytes`` against oversized payloads."""
+    try:
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out = dec.decompress(raw, max_bytes + 1)
+        if dec.unconsumed_tail:
+            raise ProviderError(f"{_named(service)} sent an unexpectedly large answer")
+        out += dec.flush()
+    except zlib.error as exc:
+        raise ProviderError(f"{_named(service)} sent a corrupt compressed answer", transient=True) from exc
+    if len(out) > max_bytes:
+        raise ProviderError(f"{_named(service)} sent an unexpectedly large answer")
+    return out
+
+
 def http_get(url: str, user_agent: str, *, accept: str = "application/json", max_bytes: int = MAX_RESPONSE_BYTES,
              service: str = "the lyrics service", allow_http: bool = False, timeout: float = TIMEOUT,
              headers: dict | None = None) -> bytes | None:
@@ -134,22 +154,35 @@ def http_get(url: str, user_agent: str, *, accept: str = "application/json", max
     Only https, unless ``allow_http`` (a self-hosted mirror the admin set up)."""
     if not (url.startswith("https://") or (allow_http and url.startswith("http://"))):
         raise ProviderError("Providers must use https")
-    req = urllib.request.Request(url, headers={**(headers or {}), "User-Agent": user_agent, "Accept": accept})
+    req_headers = {**(headers or {}), "User-Agent": user_agent, "Accept": accept}
+    if not accept.startswith("image/") and "Accept-Encoding" not in req_headers:
+        req_headers["Accept-Encoding"] = "gzip"
+    req = urllib.request.Request(url, headers=req_headers)
     try:
         with _opener.open(req, timeout=timeout) as res:  # nosec B310: http(s) only, fixed provider hosts
             data = res.read(max_bytes + 1)
+            encoding = (res.headers.get("Content-Encoding") or "").lower() if getattr(res, "headers", None) else ""
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
         if exc.code in (429, 502, 503, 504):
             raise ProviderError(f"{_named(service)} is busy right now. Try again in a moment.",
-                                transient=True, retry_after=_retry_after(exc)) from exc
+                                transient=True, retry_after=_retry_after(exc),
+                                status=exc.code, timed_out=exc.code == 504) from exc
         # A 500 is usually a hiccup that's gone a few seconds later: worth another try too.
-        raise ProviderError(f"{_named(service)} answered with an error ({exc.code})", transient=exc.code == 500) from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise ProviderError(f"Couldn't reach {service}. Is the server online?", transient=True) from exc
+        raise ProviderError(f"{_named(service)} answered with an error ({exc.code})",
+                            transient=exc.code == 500, status=exc.code) from exc
+    except TimeoutError as exc:
+        raise ProviderError(f"Couldn't reach {service}. Is the server online?",
+                            transient=True, timed_out=True) from exc
+    except (urllib.error.URLError, OSError) as exc:
+        is_timeout = isinstance(getattr(exc, "reason", None), TimeoutError) or "timed out" in str(exc).lower()
+        raise ProviderError(f"Couldn't reach {service}. Is the server online?",
+                            transient=True, timed_out=is_timeout) from exc
     if len(data) > max_bytes:
         raise ProviderError(f"{_named(service)} sent an unexpectedly large answer")
+    if "gzip" in encoding:
+        return _decompress_gzip(data, max_bytes, service)
     return data
 
 
