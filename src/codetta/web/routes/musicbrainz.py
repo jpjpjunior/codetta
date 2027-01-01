@@ -307,8 +307,9 @@ def register(app, shared) -> None:
         album = body.album.strip() or most_common(f.album for f in infos)
         artist = body.artist.strip() or most_common(f.albumartist or f.artist for f in infos)
         current = most_common(f.albumid for f in infos if MBID_RE.match(f.albumid))
+        manual = bool(body.album.strip() or body.artist.strip())
         if body.source != "auto":
-            return catalog_only_search(body.source, infos, album, artist, len(rels))
+            return catalog_only_search(body.source, infos, album, artist, len(rels), manual=manual)
         mb_error = None
         found = []
         # One loose song with no album tag (a single download, a YouTube rip): look for the song,
@@ -433,11 +434,13 @@ def register(app, shared) -> None:
                         candidates.append(c)
                         have_ids.add(rid)
 
-        if not body.release.strip() and catalogs.available() and (album or artist) \
+        catno_fallback = "" if manual else most_common(f.catalognumber for f in infos if normalize_catno(f.catalognumber))
+        barcode_fallback = "" if manual else fs.barcode
+        if not body.release.strip() and catalogs.available() and (album or artist or barcode_fallback or catno_fallback) \
                 and (not candidates or max(c["score"] for c in candidates) < 70):
             # Fallback: MusicBrainz is off, down, has nothing, or nothing it has fits well.
             try:
-                for r in catalogs.search(album, artist):
+                for r in catalogs.search(album, artist, barcode=barcode_fallback, catno=catno_fallback):
                     c = summarize(r)
                     c["score"] = score_candidate(c, infos, album, artist, fs)
                     c["current"] = False
@@ -518,8 +521,8 @@ def register(app, shared) -> None:
         return {"url": f"{HARMONY}?{urllib.parse.urlencode({'url': best[1], 'category': 'default'})}",
                 "how": best[2], "found": best[3]}
 
-    def catalog_only_search(source: str, infos: list, album: str, artist: str, files: int) -> dict:
-        """Match on Deezer / Match on iTunes: that source only, the same review afterwards."""
+    def catalog_only_search(source: str, infos: list, album: str, artist: str, files: int, *, manual: bool = False) -> dict:
+        """Match on Deezer / iTunes / Discogs: that source only, the same review afterwards."""
         require_connection(source)
         if not album and len(infos) == 1:  # a loose song: its title is the best guess at the album (a single)
             t, a = clean_title(infos[0].title), clean_artist(infos[0].artist or infos[0].albumartist)
@@ -527,10 +530,14 @@ def register(app, shared) -> None:
                 t, a2 = song_from_name(infos[0].path)
                 a = a or a2
             album, artist = t, artist or a
-        if not (album or artist):
+        fs = file_signals(infos)
+        barcode = "" if manual else fs.barcode
+        catno = "" if manual else most_common(f.catalognumber for f in infos if normalize_catno(f.catalognumber))
+        can_press_search = source == "discogs" and bool(barcode or catno)
+        if not (album or artist or can_press_search):
             raise HTTPException(422, "These files have no album or artist to search for. Type one in.")
         try:
-            found = catalogs.search(album, artist, limit=10, only=source)
+            found = catalogs.search(album, artist, limit=10, only=source, barcode=barcode, catno=catno)
         except LookupError as exc:  # Discogs without a token (or one it turned down): before ProviderError, which it is too
             raise HTTPException(409, str(exc)) from exc
         except ProviderError as exc:
@@ -538,10 +545,14 @@ def register(app, shared) -> None:
         candidates = []
         for r in found:
             c = summarize(r)
-            c["score"] = score_candidate(c, infos, album, artist)
+            c["score"] = score_candidate(c, infos, album, artist, fs)
             c["current"] = False
             candidates.append(c)
-        candidates.sort(key=lambda c: -(c["score"] + edition_fit(c, editions.prefs, files)))
+        candidates.sort(key=lambda c: (
+            -(c["score"] + edition_fit(c, editions.prefs, files)),
+            -int(candidate_signals(c, infos, fs)["barcode"]),
+            -int(candidate_signals(c, infos, fs)["catno"]),
+        ))
         return {"query": {"album": album, "artist": artist, "files": files, "source": source}, "current": None,
                 "candidates": candidates, "recordings": {}, "note": None}
 

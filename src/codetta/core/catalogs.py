@@ -61,7 +61,7 @@ def catalog_link_id(text: str, itunes: bool = False) -> str | None:
     m = re.search(r"deezer\.(?:com|page\.link)/(?:[a-z]{2}/)?album/(\d{3,})", text, re.I)
     if m:
         return f"deezer:{m.group(1)}"
-    m = re.search(r"discogs\.com/(?:[a-z]{2}/)?(?:[^/\s]+/)?(release|master)/(\d+)", text, re.I)
+    m = re.search(r"discogs\.com/(?:[a-z]{2}(?:[-_][a-z]{2,4})?/)?(?:[^/\s]+/)?(release|master)/(\d+)", text, re.I)
     return f"discogs:{'m' if m.group(1).lower() == 'master' else ''}{m.group(2)}" if m else None
 
 
@@ -113,17 +113,18 @@ class Catalogs:
 
     # --- Searching ---------------------------------------------------------------------------
 
-    def search(self, album: str, artist: str = "", limit: int = 6, only: str | None = None) -> list[dict]:
+    def search(self, album: str, artist: str = "", limit: int = 6, only: str | None = None,
+               barcode: str = "", catno: str = "") -> list[dict]:
         """Albums from every source that's switched on (or just ``only``), as release-shaped dicts."""
         out: list[dict] = []
-        if self.enabled("deezer") and only in (None, "deezer"):
+        if self.enabled("deezer") and only in (None, "deezer") and (album or artist):
             out += self._deezer_search(album, artist, limit)
-        if self.enabled("itunes") and only in (None, "itunes"):
+        if self.enabled("itunes") and only in (None, "itunes") and (album or artist):
             out += self._itunes_search(album, artist, limit)
         if self.enabled("discogs") and only in (None, "discogs"):
             if self.discogs_token():
                 try:
-                    out += self._discogs_search(album, artist, limit)
+                    out += self._discogs_search(album, artist, limit, barcode=barcode, catno=catno)
                 except discogs_mod.DiscogsTokenError:
                     if only == "discogs":
                         raise
@@ -152,15 +153,96 @@ class Catalogs:
     def fetch_discogs(self, url: str, headers: dict) -> object:
         return self.discogs(url, headers)
 
-    def _discogs_search(self, album: str, artist: str, limit: int) -> list[dict]:
+    def _discogs_query(self, params: dict[str, str]) -> list[dict]:
+        data = self._dg("/database/search?" + urllib.parse.urlencode(params)) or {}
+        found = [r for r in (data.get("results") or []) if isinstance(r, dict) and r.get("id")]
+        return [discogs_mod.summary(r) for r in found]
+
+    def _discogs_search(self, album: str, artist: str, limit: int,
+                        barcode: str = "", catno: str = "") -> list[dict]:
+        """Search Discogs for matching releases: exact barcode first, then catalog number, then
+        title + artist. Barcode and verified catalog-number hits are kept even when Discogs writes
+        the title differently (common on classical, jazz and regional pressings)."""
+        bc = re.sub(r"\D", "", barcode or "")
+        bc = bc if 8 <= len(bc) <= 14 else ""
+        cn = (catno or "").strip()
+        seen: set[str] = set()
+        exact: list[dict] = []
+
+        def _add_exact(items: list[dict]) -> None:
+            for r in items:
+                if r["id"] not in seen:
+                    seen.add(r["id"])
+                    exact.append(r)
+
+        if bc:
+            bc_hits = self._discogs_query({"type": "release", "barcode": bc, "per_page": "20"})
+            if bc_hits:
+                bc_stripped = bc.lstrip("0")
+                bc_exact = [
+                    r for r in bc_hits
+                    if r.get("barcode") and (
+                        r["barcode"] == bc
+                        or (abs(len(r["barcode"]) - len(bc)) <= 1 and r["barcode"].lstrip("0") == bc_stripped)
+                    )
+                ]
+                if bc_exact:
+                    _add_exact(bc_exact)
+                elif not (album or artist):
+                    _add_exact(bc_hits)
+                else:
+                    matched = [
+                        r for r in bc_hits
+                        if (album and _similar(r["title"], album))
+                        or (artist and _similar(r["_artist"], artist, artist=True))
+                    ]
+                    if matched:
+                        _add_exact(matched)
+
+        if not exact and cn:
+            cn_hits = self._discogs_query({"type": "release", "catno": cn, "per_page": "20"})
+            if cn_hits:
+                if not (album or artist):
+                    _add_exact(cn_hits)
+                else:
+                    matched = [
+                        r for r in cn_hits
+                        if (album and _similar(r["title"], album))
+                        or (artist and _similar(r["_artist"], artist, artist=True))
+                    ]
+                    if matched:
+                        _add_exact(matched)
+                    else:
+                        cn_norm = "".join(ch for ch in cn.casefold() if ch.isalnum())
+                        specific = len(cn_norm) >= 5 or (
+                            len(cn_norm) >= 4
+                            and any(c.isalpha() for c in cn_norm)
+                            and any(c.isdigit() for c in cn_norm)
+                        )
+                        if specific:
+                            cat_exact = [
+                                r for r in cn_hits
+                                if any(
+                                    "".join(ch for ch in str(li.get("catalog-number") or "").casefold() if ch.isalnum()) == cn_norm
+                                    for li in (r.get("label-info") or [])
+                                )
+                            ]
+                            if cat_exact:
+                                _add_exact(cat_exact)
+
+        if exact:
+            picked = _only_the_artist(exact, album, artist, lambda r: r["title"], lambda r: r["_artist"])[:limit]
+            self._remember_covers(picked)
+            return picked
+
+        if not (album or artist):
+            return []
         q = {"type": "release", "per_page": "40"}
         if album:
             q["release_title"] = album
         if artist:
             q["artist"] = artist
-        data = self._dg("/database/search?" + urllib.parse.urlencode(q)) or {}
-        found = [r for r in (data.get("results") or []) if isinstance(r, dict) and r.get("id")]
-        rels = [discogs_mod.summary(r) for r in found]
+        rels = self._discogs_query(q)
         rels = [r for r in rels if not album or _similar(r["title"], album)]
         picked = _only_the_artist(rels, album, artist, lambda r: r["title"], lambda r: r["_artist"])[:limit]
         self._remember_covers(picked)
