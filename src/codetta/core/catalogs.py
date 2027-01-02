@@ -18,11 +18,14 @@ import time
 import urllib.parse
 from collections import OrderedDict
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 from codetta.core import discogs as discogs_mod
 from codetta.core.providers import ProviderError
 
 DEEZER_API = "https://api.deezer.com"
+SEARCH_CACHE_TTL = 300.0
+SEARCH_CACHE_MAX = 128
 
 
 class DeezerBusy(Exception):
@@ -101,6 +104,8 @@ class Catalogs:
         self._covers: OrderedDict[str, str] = OrderedDict()  # Discogs covers seen in search results
         self._releases: OrderedDict[str, dict] = OrderedDict()  # recent lookups (covers and re-opens)
         self._inflight: dict[str, threading.Event] = {}  # concurrent release lookups share one fetch
+        self._search_cache: OrderedDict[tuple, tuple[float, int, list[dict]]] = OrderedDict()
+        self._search_inflight: dict[tuple, threading.Event] = {}
         self._lock = threading.Lock()
 
     def _remember_covers(self, rels: list[dict]) -> None:
@@ -117,25 +122,82 @@ class Catalogs:
 
     # --- Searching ---------------------------------------------------------------------------
 
+    def _cached_search(self, key: tuple, limit: int, fetch_fn: Callable[[int], list[dict]]) -> list[dict]:
+        """Cache per-source catalog searches briefly (5 min) and deduplicate concurrent identical queries."""
+        fetch_limit = max(limit, 10)
+        while True:
+            now = time.monotonic()
+            with self._lock:
+                hit = self._search_cache.get(key)
+                if hit is not None and (now - hit[0]) < SEARCH_CACHE_TTL and hit[1] >= limit:
+                    self._search_cache.move_to_end(key)
+                    return [dict(r) for r in hit[2][:limit]]
+                waiter = self._search_inflight.get(key)
+                if waiter is None:
+                    event = threading.Event()
+                    self._search_inflight[key] = event
+                    break
+            waiter.wait()
+        try:
+            items = fetch_fn(fetch_limit)
+            with self._lock:
+                self._search_cache[key] = (time.monotonic(), fetch_limit, list(items))
+                self._search_cache.move_to_end(key)
+                while len(self._search_cache) > SEARCH_CACHE_MAX:
+                    self._search_cache.popitem(last=False)
+            return [dict(r) for r in items[:limit]]
+        finally:
+            with self._lock:
+                self._search_inflight.pop(key, None)
+            event.set()
+
     def search(self, album: str, artist: str = "", limit: int = 6, only: str | None = None,
                barcode: str = "", catno: str = "") -> list[dict]:
-        """Albums from every source that's switched on (or just ``only``), as release-shaped dicts."""
-        out: list[dict] = []
+        """Albums from every source that's switched on (or just ``only``), as release-shaped dicts.
+        Queries multiple enabled catalogs concurrently and isolates per-source failures."""
+        tasks: list[Callable[[], list[dict]]] = []
         if self.enabled("deezer") and only in (None, "deezer") and (album or artist):
-            out += self._deezer_search(album, artist, limit)
+            tasks.append(lambda: self._cached_search(
+                ("deezer", album, artist), limit, lambda n: self._deezer_search(album, artist, n)))
         if self.enabled("itunes") and only in (None, "itunes") and (album or artist):
-            out += self._itunes_search(album, artist, limit)
+            store = self._store()
+            tasks.append(lambda: self._cached_search(
+                ("itunes", album, artist, store), limit, lambda n: self._itunes_search(album, artist, n)))
         if self.enabled("discogs") and only in (None, "discogs"):
-            if self.discogs_token():
-                try:
-                    out += self._discogs_search(album, artist, limit, barcode=barcode, catno=catno)
-                except discogs_mod.DiscogsTokenError:
-                    if only == "discogs":
-                        raise
-                    # Searching every source: a token Discogs turned down mustn't throw away what
-                    # Deezer and iTunes found. (Settings → Connections says what's wrong with it.)
+            token = self.discogs_token()
+            if token:
+                def _run_discogs() -> list[dict]:
+                    try:
+                        return self._cached_search(
+                            ("discogs", album, artist, barcode, catno, token), limit,
+                            lambda n: self._discogs_search(album, artist, n, barcode=barcode, catno=catno))
+                    except discogs_mod.DiscogsTokenError:
+                        if only == "discogs":
+                            raise
+                        # Searching every source: a token Discogs turned down mustn't throw away what
+                        # Deezer and iTunes found. (Settings → Connections says what's wrong with it.)
+                        return []
+                tasks.append(_run_discogs)
             elif only == "discogs":
                 raise discogs_mod.DiscogsTokenError("Searching Discogs needs your Discogs token: add it in Settings → Connections → Discogs.")
+        if not tasks:
+            return []
+        if len(tasks) == 1:
+            return tasks[0]()
+        out: list[dict] = []
+        first_error: ProviderError | None = None
+        succeeded = 0
+        with ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="codetta-cat") as pool:
+            futs = [pool.submit(fn) for fn in tasks]
+            for fut in futs:
+                try:
+                    out.extend(fut.result())
+                    succeeded += 1
+                except ProviderError as exc:
+                    if first_error is None:
+                        first_error = exc
+        if succeeded == 0 and first_error is not None:
+            raise first_error
         return out
 
     # --- Discogs ------------------------------------------------------------------------------
@@ -308,11 +370,24 @@ class Catalogs:
             if not chosen and len(names) > 1:
                 # Apple has no artist called "pisty & SARVIA" (#16): each credited artist on their own, whose
                 # albums include the ones they share. Only exact names, so "pisty" doesn't bring "Posty".
-                for name in names[:3]:
-                    people = self._itunes(f"/search?term={enc(name)}&entity=musicArtist&attribute=artistTerm&limit=10")
+                targets = names[:3]
+                with ThreadPoolExecutor(max_workers=len(targets), thread_name_prefix="codetta-it") as pool:
+                    groups = list(pool.map(
+                        lambda n: (n, self._itunes(f"/search?term={enc(n)}&entity=musicArtist&attribute=artistTerm&limit=10")),
+                        targets,
+                    ))
+                for name, people in groups:
                     chosen += [p for p in people if p.get("artistId") and _norm(p.get("artistName") or "") == _norm(name)][:1]
-            for person in chosen:
-                keep(self._itunes(f"/lookup?id={person['artistId']}&entity=album&limit=200"), need_artist=False)
+            if len(chosen) > 1:
+                with ThreadPoolExecutor(max_workers=len(chosen), thread_name_prefix="codetta-it") as pool:
+                    lookups = list(pool.map(
+                        lambda p: self._itunes(f"/lookup?id={p['artistId']}&entity=album&limit=200"),
+                        chosen,
+                    ))
+                for res in lookups:
+                    keep(res, need_artist=False)
+            elif chosen:
+                keep(self._itunes(f"/lookup?id={chosen[0]['artistId']}&entity=album&limit=200"), need_artist=False)
         if len(found) < limit:
             term = enc(" ".join(p for p in (artist, album) if p))
             keep(self._itunes(f"/search?term={term}&entity=album&media=music&limit=50"), need_artist=bool(artist))

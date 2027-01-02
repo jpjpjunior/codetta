@@ -393,3 +393,60 @@ def test_pasted_release_link_works_from_any_source_tab(album_dir, tmp_path):  # 
     assert r.json()["candidates"][0]["id"] == "itunes:1440857781"
     c.__exit__(None, None, None)
 
+
+def test_catalog_search_runs_sources_in_parallel_and_caches_per_source():
+    import threading
+
+    barrier = threading.Barrier(2, timeout=2.0)
+    calls: list[str] = []
+    lock = threading.Lock()
+
+    def fetch(url):
+        with lock:
+            calls.append(url)
+        if "deezer.com" in url:
+            barrier.wait()  # only succeeds if Deezer and iTunes run concurrently
+            return {"data": [{"id": 302127, "title": "Fixture Album", "nb_tracks": 3,
+                              "artist": {"name": "Coda Tester"}, "link": "https://www.deezer.com/album/302127"}]}
+        if "itunes.apple.com" in url:
+            if "entity=musicArtist" in url:
+                barrier.wait()
+                return {"results": [{"wrapperType": "artist", "artistId": 1, "artistName": "Coda Tester"}]}
+            if "/lookup" in url:
+                return {"results": [{"wrapperType": "artist", "artistId": 1},
+                                    {"wrapperType": "collection", "collectionId": 1440857781,
+                                     "collectionName": "Fixture Album", "artistName": "Coda Tester",
+                                     "trackCount": 3, "collectionViewUrl": "https://music.apple.com/album/1440857781"}]}
+            return {"results": []}
+        return {}
+
+    cats = Catalogs(fetch, lambda s: s in ("deezer", "itunes"))
+    both = cats.search("Fixture Album", "Coda Tester")
+    assert {r["id"] for r in both} == {"deezer:302127", "itunes:1440857781"}
+    count_after_both = len(calls)
+
+    # Switching to single-source Deezer or iTunes hits the per-source cache with zero new HTTP calls.
+    dz_only = cats.search("Fixture Album", "Coda Tester", limit=10, only="deezer")
+    it_only = cats.search("Fixture Album", "Coda Tester", limit=10, only="itunes")
+    assert [r["id"] for r in dz_only] == ["deezer:302127"]
+    assert [r["id"] for r in it_only] == ["itunes:1440857781"]
+    assert len(calls) == count_after_both
+
+    # Fault isolation: if Deezer fails while iTunes works, multi-source search still returns iTunes.
+    def flaky_fetch(url):
+        if "deezer.com" in url:
+            raise ProviderError("Deezer is busy", transient=True)
+        if "itunes.apple.com" in url and "entity=musicArtist" in url:
+            return {"results": [{"wrapperType": "artist", "artistId": 1, "artistName": "Coda Tester"}]}
+        if "itunes.apple.com" in url and "/lookup" in url:
+            return {"results": [{"wrapperType": "artist", "artistId": 1},
+                                {"wrapperType": "collection", "collectionId": 1440857781,
+                                 "collectionName": "Fixture Album", "artistName": "Coda Tester",
+                                 "trackCount": 3}]}
+        return {"results": []}
+
+    flaky_cats = Catalogs(flaky_fetch, lambda s: s in ("deezer", "itunes"))
+    res = flaky_cats.search("Fixture Album", "Coda Tester")
+    assert [r["id"] for r in res] == ["itunes:1440857781"]
+
+

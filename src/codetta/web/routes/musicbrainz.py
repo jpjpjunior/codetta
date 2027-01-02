@@ -358,113 +358,127 @@ def register(app, shared) -> None:
         fs = file_signals(infos)
         exact_hit = False
         search_started = time.monotonic()
-        try:
-            if body.release.strip():
-                found = [get_release(mb_release_id(body.release))]
-            elif connections.enabled("musicbrainz"):
-                seen_ids: set[str] = set()
-
-                def add_found(items: list[dict], *, exact_score: int | None = None) -> None:
-                    for item in items:
-                        rid = item.get("id")
-                        if rid and rid not in seen_ids:
-                            seen_ids.add(rid)
-                            if exact_score is not None and not isinstance(item.get("score"), int):
-                                item = {**item, "score": exact_score}
-                            found.append(item)
-
-                # 1. Exact pressing lookup by barcode or catalog number when the user didn't type a manual search.
-                if not body.album.strip() and not body.artist.strip():
-                    if fs.barcode:
-                        add_found(mb.search_by_barcode(fs.barcode), exact_score=100)
-                    elif fs.catno:
-                        catno_raw = most_common(f.catalognumber for f in infos if normalize_catno(f.catalognumber))
-                        add_found(mb.search_by_catno(catno_raw, artist), exact_score=100)
-                    if found:
-                        for r in found:
-                            sr = summarize(r)
-                            sig = candidate_signals(sr, infos, fs)
-                            sc = score_candidate(sr, infos, album, artist, fs)
-                            if sr["track_count"] == len(infos) and (sc >= 90 or ((sig["barcode"] or sig["catno"]) and sc >= 75)):
-                                exact_hit = True
-                                break
-                if not exact_hit and (album or artist):
-                    add_found(mb.search(album, artist))
-                if current and not body.album.strip() and not body.artist.strip() and current not in seen_ids:
-                    try:  # already tagged with a release: offer it first
-                        rel_cur = mb.release(current)
-                        seen_ids.add(current)
-                        found.insert(0, rel_cur)
-                    except ProviderError:
-                        pass
-        except ProviderError as exc:
-            if mb_only or not catalogs.available() or body.release.strip():
-                raise HTTPException(502, str(exc)) from exc
-            mb_error = str(exc)  # MusicBrainz is down: Deezer / iTunes / Discogs can still answer
-        candidates = []
-        for r in found:
-            c = summarize(r)
-            c["score"] = score_candidate(c, infos, album, artist, fs)
-            c["current"] = c["id"] == current
-            candidates.append(c)
-
-        # 2. Full-album release-group edition drill-down: Lucene's top 10 hits often miss the specific
-        # pressing matching your track/disc count or edition preferences (format/country). Skipped when
-        # an exact barcode/catno pressing already hit, or when MusicBrainz is already slow/busy.
-        if (not body.release.strip() and not exact_hit and connections.enabled("musicbrainz")
-                and len(infos) > 1 and candidates
-                and not getattr(mb, "recently_busy", False)
-                and (time.monotonic() - search_started) <= 8.0):
-            mb_cands = [c for c in candidates if c["source"] == "musicbrainz" and c.get("release_group")]
-            top = max(mb_cands, key=lambda c: c["score"]) if mb_cands else None
-            if top and (not album or similarity(album, top["title"]) >= 0.7) and (not artist or similarity(artist, top["artist"]) >= 0.7):
-                exact_editions = [
-                    c for c in mb_cands
-                    if c["track_count"] == len(infos) and (fs.disc_count <= 1 or c.get("disc_count") == fs.disc_count)
-                ]
-                want_pref = editions.prefs.format != "any" or bool(editions.prefs.country)
-                pref_min = (3 if editions.prefs.format != "any" else 0) + (1 if editions.prefs.country else 0) + 1
-                pref_ok = any(edition_fit(c, editions.prefs, len(infos)) >= pref_min for c in exact_editions)
-                if not exact_editions or (want_pref and not pref_ok):
-                    try:
-                        group_rels = mb.releases_in_group(top["release_group"])
-                    except ProviderError:
-                        group_rels = []
-                    have_ids = {c["id"] for c in candidates}
-                    top_rg = next((r.get("release-group") for r in found if r.get("id") == top["id"]), None)
-                    top_mb_score = top.get("mb_score") or 90
-                    for r in group_rels:
-                        rid = r.get("id")
-                        if not rid or rid in have_ids:
-                            continue
-                        enriched = {
-                            **r,
-                            "release-group": r.get("release-group") or top_rg or {"id": top["release_group"]},
-                            "score": r.get("score") if isinstance(r.get("score"), int) else top_mb_score,
-                        }
-                        c = summarize(enriched)
-                        if exact_editions and c["track_count"] != len(infos):
-                            continue
-                        c["score"] = score_candidate(c, infos, album, artist, fs)
-                        c["current"] = c["id"] == current
-                        candidates.append(c)
-                        have_ids.add(rid)
-
         catno_fallback = "" if manual else most_common(f.catalognumber for f in infos if normalize_catno(f.catalognumber))
         barcode_fallback = "" if manual else fs.barcode
-        if not mb_only and not body.release.strip() and catalogs.available() and (album or artist or barcode_fallback or catno_fallback) \
-                and (search_all or not candidates or max(c["score"] for c in candidates) < 70):
-            # Fallback (in "auto"): MusicBrainz is off, down, has nothing, or nothing it has fits well.
-            # In "all": always query every other enabled catalog alongside MusicBrainz.
+        can_catalog_search = (
+            not mb_only and not body.release.strip() and catalogs.available()
+            and bool(album or artist or barcode_fallback or catno_fallback)
+        )
+        cat_pool = None
+        cat_future = None
+        if search_all and can_catalog_search:
+            cat_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="codetta-all")
+            cat_future = cat_pool.submit(catalogs.search, album, artist, barcode=barcode_fallback, catno=catno_fallback)
+        try:
             try:
-                for r in catalogs.search(album, artist, barcode=barcode_fallback, catno=catno_fallback):
-                    c = summarize(r)
-                    c["score"] = score_candidate(c, infos, album, artist, fs)
-                    c["current"] = False
-                    candidates.append(c)
+                if body.release.strip():
+                    found = [get_release(mb_release_id(body.release))]
+                elif connections.enabled("musicbrainz"):
+                    seen_ids: set[str] = set()
+
+                    def add_found(items: list[dict], *, exact_score: int | None = None) -> None:
+                        for item in items:
+                            rid = item.get("id")
+                            if rid and rid not in seen_ids:
+                                seen_ids.add(rid)
+                                if exact_score is not None and not isinstance(item.get("score"), int):
+                                    item = {**item, "score": exact_score}
+                                found.append(item)
+
+                    # 1. Exact pressing lookup by barcode or catalog number when the user didn't type a manual search.
+                    if not body.album.strip() and not body.artist.strip():
+                        if fs.barcode:
+                            add_found(mb.search_by_barcode(fs.barcode), exact_score=100)
+                        elif fs.catno:
+                            catno_raw = most_common(f.catalognumber for f in infos if normalize_catno(f.catalognumber))
+                            add_found(mb.search_by_catno(catno_raw, artist), exact_score=100)
+                        if found:
+                            for r in found:
+                                sr = summarize(r)
+                                sig = candidate_signals(sr, infos, fs)
+                                sc = score_candidate(sr, infos, album, artist, fs)
+                                if sr["track_count"] == len(infos) and (sc >= 90 or ((sig["barcode"] or sig["catno"]) and sc >= 75)):
+                                    exact_hit = True
+                                    break
+                    if not exact_hit and (album or artist):
+                        add_found(mb.search(album, artist))
+                    if current and not body.album.strip() and not body.artist.strip() and current not in seen_ids:
+                        try:  # already tagged with a release: offer it first
+                            rel_cur = mb.release(current)
+                            seen_ids.add(current)
+                            found.insert(0, rel_cur)
+                        except ProviderError:
+                            pass
             except ProviderError as exc:
-                if not candidates:
-                    raise HTTPException(502, mb_error or str(exc)) from exc
+                if mb_only or not catalogs.available() or body.release.strip():
+                    raise HTTPException(502, str(exc)) from exc
+                mb_error = str(exc)  # MusicBrainz is down: Deezer / iTunes / Discogs can still answer
+            candidates = []
+            for r in found:
+                c = summarize(r)
+                c["score"] = score_candidate(c, infos, album, artist, fs)
+                c["current"] = c["id"] == current
+                candidates.append(c)
+
+            # 2. Full-album release-group edition drill-down: Lucene's top 10 hits often miss the specific
+            # pressing matching your track/disc count or edition preferences (format/country). Skipped when
+            # an exact barcode/catno pressing already hit, or when MusicBrainz is already slow/busy.
+            if (not body.release.strip() and not exact_hit and connections.enabled("musicbrainz")
+                    and len(infos) > 1 and candidates
+                    and not getattr(mb, "recently_busy", False)
+                    and (time.monotonic() - search_started) <= 8.0):
+                mb_cands = [c for c in candidates if c["source"] == "musicbrainz" and c.get("release_group")]
+                top = max(mb_cands, key=lambda c: c["score"]) if mb_cands else None
+                if top and (not album or similarity(album, top["title"]) >= 0.7) and (not artist or similarity(artist, top["artist"]) >= 0.7):
+                    exact_editions = [
+                        c for c in mb_cands
+                        if c["track_count"] == len(infos) and (fs.disc_count <= 1 or c.get("disc_count") == fs.disc_count)
+                    ]
+                    want_pref = editions.prefs.format != "any" or bool(editions.prefs.country)
+                    pref_min = (3 if editions.prefs.format != "any" else 0) + (1 if editions.prefs.country else 0) + 1
+                    pref_ok = any(edition_fit(c, editions.prefs, len(infos)) >= pref_min for c in exact_editions)
+                    if not exact_editions or (want_pref and not pref_ok):
+                        try:
+                            group_rels = mb.releases_in_group(top["release_group"])
+                        except ProviderError:
+                            group_rels = []
+                        have_ids = {c["id"] for c in candidates}
+                        top_rg = next((r.get("release-group") for r in found if r.get("id") == top["id"]), None)
+                        top_mb_score = top.get("mb_score") or 90
+                        for r in group_rels:
+                            rid = r.get("id")
+                            if not rid or rid in have_ids:
+                                continue
+                            enriched = {
+                                **r,
+                                "release-group": r.get("release-group") or top_rg or {"id": top["release_group"]},
+                                "score": r.get("score") if isinstance(r.get("score"), int) else top_mb_score,
+                            }
+                            c = summarize(enriched)
+                            if exact_editions and c["track_count"] != len(infos):
+                                continue
+                            c["score"] = score_candidate(c, infos, album, artist, fs)
+                            c["current"] = c["id"] == current
+                            candidates.append(c)
+                            have_ids.add(rid)
+
+            if can_catalog_search and (search_all or not candidates or max(c["score"] for c in candidates) < 70):
+                # Fallback (in "auto"): MusicBrainz is off, down, has nothing, or nothing it has fits well.
+                # In "all": already running concurrently with MusicBrainz above.
+                try:
+                    cat_results = cat_future.result() if cat_future is not None else catalogs.search(
+                        album, artist, barcode=barcode_fallback, catno=catno_fallback)
+                    for r in cat_results:
+                        c = summarize(r)
+                        c["score"] = score_candidate(c, infos, album, artist, fs)
+                        c["current"] = False
+                        candidates.append(c)
+                except ProviderError as exc:
+                    if not candidates:
+                        raise HTTPException(502, mb_error or str(exc)) from exc
+        finally:
+            if cat_pool is not None:
+                cat_pool.shutdown(wait=False, cancel_futures=True)
         if not body.release.strip():  # preferences only reorder; the score stays what it is
             def _rank(c: dict) -> tuple:
                 sig = candidate_signals(c, infos, fs)
@@ -712,11 +726,23 @@ def register(app, shared) -> None:
         require_matching()
         require_library()
         rels = mb_targets(body)
-        infos, metas, errors = pre_read if pre_read is not None else mb_read(rels)
-        try:
-            release = refresh_release(infos, body.release, body.fresh) if body.refresh else get_release(mb_release_id(body.release))
-        except ProviderError as exc:
-            raise HTTPException(502, str(exc)) from exc
+        if pre_read is None and not body.refresh:
+            rel_id = mb_release_id(body.release)
+            read_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="codetta-preread")
+            read_future = read_pool.submit(mb_read, rels)
+            try:
+                release = get_release(rel_id)
+                infos, metas, errors = read_future.result()
+            except ProviderError as exc:
+                raise HTTPException(502, str(exc)) from exc
+            finally:
+                read_pool.shutdown(wait=False, cancel_futures=True)
+        else:
+            infos, metas, errors = pre_read if pre_read is not None else mb_read(rels)
+            try:
+                release = refresh_release(infos, body.release, body.fresh) if body.refresh else get_release(mb_release_id(body.release))
+            except ProviderError as exc:
+                raise HTTPException(502, str(exc)) from exc
         # The tags are written from a copy with the artists named your way (Settings: Artist names); what's
         # remembered and compared ("updated on MusicBrainz since") stays MusicBrainz's own, so changing
         # that setting never looks like a change on MusicBrainz.
@@ -761,6 +787,16 @@ def register(app, shared) -> None:
             for tid, patch in enriched.items():
                 if tid in paired_tags:
                     paired_tags[tid] = {**paired_tags[tid], **patch}
+        art_meta_map: dict[str, tuple[int, int, str | None]] = {}
+        cached_stats: dict[str, tuple[int, int]] = {}
+        if check_art:
+            ok_rels = [r for r in rels if r not in errors]
+            art_meta_map = lib_index.art_meta_many(ok_rels)
+            with mb_read_lock:
+                for r in ok_rels:
+                    entry = mb_read_cache.get(r)
+                    if entry is not None:
+                        cached_stats[r] = (entry[0], entry[1])
         files = []
         for rel in rels:
             if rel in errors:
@@ -822,16 +858,23 @@ def register(app, shared) -> None:
                         changes[key] = {"old": old, "new": new, "by": "Tagger scripts"}
             held_total += len(held)
             if check_art:
-                target = library.resolve(rel)
-                try:
-                    st = target.stat()
-                    mtime, size = st.st_mtime_ns, st.st_size
-                except OSError:
-                    mtime, size = None, None
-                idx_art = lib_index.art_meta(rel) if mtime is not None else None
+                stat_pair = cached_stats.get(rel)
+                target = None
+                if stat_pair is not None:
+                    mtime, size = stat_pair
+                else:
+                    target = library.resolve(rel)
+                    try:
+                        st = target.stat()
+                        mtime, size = st.st_mtime_ns, st.st_size
+                    except OSError:
+                        mtime, size = None, None
+                idx_art = art_meta_map.get(rel) if mtime is not None else None
                 if idx_art is not None and idx_art[0] == mtime and idx_art[1] == size:
                     has_art = idx_art[2] is not None
                 else:
+                    if target is None:
+                        target = library.resolve(rel)
                     has_art = art_info(rel, target, mtime) is not None
             else:
                 has_art = False

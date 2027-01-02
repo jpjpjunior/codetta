@@ -830,6 +830,24 @@ class LibraryIndex:
             row = self.db.execute("SELECT mtime, size, art_hash FROM files WHERE path = ?", (rel,)).fetchone()
         return (row[0], row[1], row[2]) if row is not None else None
 
+    def art_meta_many(self, rels: Iterable[str]) -> dict[str, tuple[int, int, str | None]]:
+        """Batch ``art_meta`` lookup for many paths in chunked SQLite IN queries."""
+        paths = list(dict.fromkeys(rels))
+        if not paths:
+            return {}
+        out: dict[str, tuple[int, int, str | None]] = {}
+        with self._lock:
+            for i in range(0, len(paths), 500):
+                chunk = paths[i:i + 500]
+                placeholders = ",".join("?" * len(chunk))
+                rows = self.db.execute(
+                    f"SELECT path, mtime, size, art_hash FROM files WHERE path IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for path, mtime, size, art_hash in rows:
+                    out[path] = (mtime, size, art_hash)
+        return out
+
     def iter_paths(self, chunk: int = 5000):
         """Every indexed track path in path order, without decompressing track blobs or checking folder covers."""
         last = ""
