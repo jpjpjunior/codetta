@@ -338,3 +338,48 @@ def test_localized_and_marketplace_discogs_links():
     assert catalog_link_id("https://www.discogs.com/sell/release/4950798?ev=rb") == "discogs:4950798"
     assert catalog_link_id("https://www.discogs.com/zh-hans/master/21491-Slug#versions") == "discogs:m21491"
 
+
+def test_discogs_retries_once_on_transient_error():
+    slept = []
+    answers = [ProviderError("Discogs is busy right now.", transient=True, retry_after=12.0), RELEASE]
+
+    def flaky(url, headers):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    cat = Catalogs(lambda u: None, lambda s: s == "discogs", discogs=flaky, discogs_token=lambda: TOKEN,
+                   sleep=lambda s: slept.append(s))
+    cat._throttle.interval = 0
+    assert cat.release("discogs:4950798")["title"] == "Fixture Album"
+    assert slept == [5.0]  # Retry-After honored but capped at 5s
+
+
+def test_catalog_release_deduplicates_concurrent_fetches():
+    import threading
+
+    calls = []
+    entered = threading.Event()
+    proceed = threading.Event()
+
+    def slow(url, headers):
+        calls.append(url)
+        entered.set()
+        proceed.wait(timeout=5)
+        return RELEASE
+
+    cat = Catalogs(lambda u: None, lambda s: s == "discogs", discogs=slow, discogs_token=lambda: TOKEN)
+    cat._throttle.interval = 0
+    out = []
+    t1 = threading.Thread(target=lambda: out.append(cat.release("discogs:4950798")))
+    t2 = threading.Thread(target=lambda: out.append(cat.release("discogs:4950798")))
+    t1.start()
+    assert entered.wait(timeout=2)
+    t2.start()
+    proceed.set()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert len(out) == 2 and len(calls) == 1
+
+

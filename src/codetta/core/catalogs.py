@@ -14,6 +14,7 @@ from __future__ import annotations
 import difflib
 import re
 import threading
+import time
 import urllib.parse
 from collections import OrderedDict
 from collections.abc import Callable
@@ -88,15 +89,18 @@ def release_id_from(text: str) -> str | None:
 class Catalogs:
     def __init__(self, fetch: Fetcher, enabled: Callable[[str], bool],
                  country: Callable[[], str] | None = None, discogs: discogs_mod.Fetch | None = None,
-                 discogs_token: Callable[[], str] | None = None) -> None:
+                 discogs_token: Callable[[], str] | None = None,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
         self.fetch = fetch
         self.enabled = enabled  # source -> is its connection on?
         self.country = country or (lambda: "")  # the preferred edition country: iTunes' storefront
         self.discogs = discogs  # (url, headers) -> JSON; the token goes in a header, never the address
         self.discogs_token = discogs_token or (lambda: "")
+        self._sleep = sleep
         self._throttle = discogs_mod.Throttle()
         self._covers: OrderedDict[str, str] = OrderedDict()  # Discogs covers seen in search results
         self._releases: OrderedDict[str, dict] = OrderedDict()  # recent lookups (covers and re-opens)
+        self._inflight: dict[str, threading.Event] = {}  # concurrent release lookups share one fetch
         self._lock = threading.Lock()
 
     def _remember_covers(self, rels: list[dict]) -> None:
@@ -139,16 +143,21 @@ class Catalogs:
     def _dg(self, path: str) -> object:
         if self.discogs is None:
             raise LookupError("Discogs isn't set up on this server")
-        self._throttle.wait()
         token = self.discogs_token()
         headers = {"Authorization": f"Discogs token={token}"} if token else {}
-        try:
-            return self.fetch_discogs(discogs_mod.API + path, headers)
-        except ProviderError as exc:
-            if "(401)" in str(exc) or "(403)" in str(exc):
-                raise discogs_mod.DiscogsTokenError("Discogs turned down the token. Make a new one on discogs.com "
-                                                    "(Settings → Developers) and add it in Settings → Connections.") from exc
-            raise
+        for attempt in range(2):
+            self._throttle.wait()
+            try:
+                return self.fetch_discogs(discogs_mod.API + path, headers)
+            except ProviderError as exc:
+                if "(401)" in str(exc) or "(403)" in str(exc):
+                    raise discogs_mod.DiscogsTokenError("Discogs turned down the token. Make a new one on discogs.com "
+                                                        "(Settings → Developers) and add it in Settings → Connections.") from exc
+                if attempt == 0 and getattr(exc, "transient", False):
+                    asked = getattr(exc, "retry_after", None)
+                    self._sleep(min(5.0, max(1.0, asked)) if asked is not None else 1.5)
+                    continue
+                raise
 
     def fetch_discogs(self, url: str, headers: dict) -> object:
         return self.discogs(url, headers)
@@ -350,22 +359,34 @@ class Catalogs:
     # --- One album, with its tracks -----------------------------------------------------------
 
     def release(self, release_id: str) -> dict:
-        with self._lock:
-            if release_id in self._releases:
-                self._releases.move_to_end(release_id)
-                return self._releases[release_id]
         source, _, raw = release_id.partition(":")
         if not catalog_raw_ok(release_id) or not self.enabled(source):
             raise LookupError("That album isn't available (is its connection on?)")
-        if source == "discogs":
-            rel = self._discogs_release(raw)
-        else:
-            rel = self._deezer_release(raw) if source == "deezer" else self._itunes_release(raw)
-        with self._lock:
-            self._releases[release_id] = rel
-            while len(self._releases) > 32:
-                self._releases.popitem(last=False)
-        return rel
+        while True:
+            with self._lock:
+                if release_id in self._releases:
+                    self._releases.move_to_end(release_id)
+                    return self._releases[release_id]
+                waiter = self._inflight.get(release_id)
+                if waiter is None:
+                    event = threading.Event()
+                    self._inflight[release_id] = event
+                    break
+            waiter.wait()
+        try:
+            if source == "discogs":
+                rel = self._discogs_release(raw)
+            else:
+                rel = self._deezer_release(raw) if source == "deezer" else self._itunes_release(raw)
+            with self._lock:
+                self._releases[release_id] = rel
+                while len(self._releases) > 32:
+                    self._releases.popitem(last=False)
+            return rel
+        finally:
+            with self._lock:
+                self._inflight.pop(release_id, None)
+            event.set()
 
     def _discogs_release(self, raw: str) -> dict:
         if raw.startswith("m"):  # an album ("master"): its main release
