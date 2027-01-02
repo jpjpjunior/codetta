@@ -12,7 +12,7 @@ import { folderCovers } from "./tools.js";
 import { confirmDiscard } from "./editor.js";
 import { refreshActivity } from "./activity.js";
 import { connectionOn } from "./setup.js";
-import { openMusicBrainzFor } from "./musicbrainz.js";
+import { matchActionLabel, openMusicBrainzFor } from "./musicbrainz.js";
 import { skReady } from "./inbox.js";
 import { openSettings } from "./settings.js";
 
@@ -333,8 +333,8 @@ function healthItem(issue, ignored = false) {
       }, true));
     }
     actions.push(btn("Open", () => open(issue.folder), !issue.fix && !refresh));
-    if (issue.actions.includes("musicbrainz") && connectionOn("musicbrainz")) {
-      actions.push(btn("Match on MusicBrainz", () => {
+    if (issue.actions.includes("musicbrainz") && state.status?.matching) {
+      actions.push(btn(matchActionLabel(), () => {
         closeDialog($("#health-dialog"));
         openMusicBrainzFor({ body: { folder: issue.folder }, label: `“${issue.album}”` }, { onWritten: () => { health.at = 0; updateHealthSlot(true); } });
       }));
