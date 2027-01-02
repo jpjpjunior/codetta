@@ -20,7 +20,10 @@ import { invalidateHealth } from "./library.js";
 
 const mb = {
   target: null, // { body: {folder} | {paths}, label }
+  source: "auto",
   query: { album: "", artist: "", link: "" },
+  editedQuery: false,
+  sourceCache: new Map(), // "source\0album\0artist" -> /api/musicbrainz/search response
   results: null, // /api/musicbrainz/search response
   error: null,
   busy: false,
@@ -161,9 +164,10 @@ async function loadQueueItem(idx) {
   if (mb.offClose) { dialog.removeEventListener("close", mb.offClose); mb.offClose = null; }
   Object.assign(mb, {
     stopped: false, target: { body: { folder: item.folder }, label: `“${item.album}”` }, source: "auto",
-    query: { album: "", artist: "", link: "" }, results: null, error: null, release: null, proposal: null,
-    pairs: {}, fields: null, mode: "overwrite", cover: "missing", openGroups: new Set(), openFiles: new Set(),
-    recordings: {}, sound: null, onWritten: null, refresh: false, replaceHand: false, genres: false, showEditions: false,
+    query: { album: "", artist: "", link: "" }, editedQuery: false, sourceCache: new Map(), results: null, error: null,
+    release: null, proposal: null, pairs: {}, fields: null, mode: "overwrite", cover: "missing", openGroups: new Set(),
+    openFiles: new Set(), recordings: {}, sound: null, onWritten: null, refresh: false, replaceHand: false,
+    genres: false, showEditions: false,
   });
   $("#mb-title").textContent = "Match unmatched albums";
   if (!dialog.open) openDialog(dialog);
@@ -178,6 +182,7 @@ async function loadQueueItem(idx) {
     if (out.error) mb.error = out.error;
     else {
       mb.results = out.res;
+      mb.sourceCache.set("auto\0\0", out.res);
       Object.assign(mb.query, { album: out.res.query.album, artist: out.res.query.artist });
     }
     mb.busy = false;
@@ -207,19 +212,61 @@ export async function openMusicBrainz({ source = "auto", refresh = false } = {})
   openMusicBrainzFor(mbTarget(), { source, refresh });
 }
 
-const SOURCE_NAMES = { auto: "MusicBrainz", musicbrainz: "MusicBrainz", deezer: "Deezer", itunes: "iTunes", discogs: "Discogs" };
+const SOURCE_NAMES = {
+  auto: "Auto",
+  all: "All sources",
+  musicbrainz: "MusicBrainz",
+  discogs: "Discogs",
+  deezer: "Deezer",
+  itunes: "iTunes",
+};
 const CATALOG_CREDITS = {
   musicbrainz: ["MusicBrainz", "https://musicbrainz.org"],
+  discogs: ["Discogs", "https://www.discogs.com"],
   deezer: ["Deezer", "https://www.deezer.com"],
   itunes: ["iTunes", "https://music.apple.com"],
-  discogs: ["Discogs", "https://www.discogs.com"],
 };
-const enabledCatalogs = () => ["musicbrainz", "deezer", "itunes", "discogs"].filter(connectionOn);
+
+export const enabledCatalogs = () => ["musicbrainz", "discogs", "deezer", "itunes"].filter(connectionOn);
+
+const isOnlyMusicBrainz = () => {
+  const enabled = enabledCatalogs();
+  return enabled.length === 1 && enabled[0] === "musicbrainz";
+};
+
+/** Button/menu label for auto matching: "Match on MusicBrainz" only when MusicBrainz is the sole catalog. */
+export const matchActionLabel = () => (isOnlyMusicBrainz() ? "Match on MusicBrainz" : "Match album");
+export const matchActionIcon = () => (isOnlyMusicBrainz() ? "musicbrainz" : "spark");
+export const matchActionTitle = () => {
+  const enabled = enabledCatalogs();
+  if (enabled.length > 1) return "Find this album automatically (MusicBrainz first, then other enabled sources) and review its tags before writing";
+  if (enabled.length === 1 && enabled[0] === "musicbrainz") return "Find this album on MusicBrainz and review its tags before writing them";
+  return "Find this album's details and review them before writing";
+};
+
 const releaseSourceName = (id) => {
   const prefix = id && id.includes(":") ? id.split(":", 1)[0] : "";
   return SOURCE_NAMES[prefix] || "MusicBrainz";
 };
-const sourceName = () => (mb.source === "auto" && !connectionOn("musicbrainz") ? "Deezer and iTunes" : SOURCE_NAMES[mb.source || "auto"]);
+
+function matchDialogTitle() {
+  if (mbQueue.active) return "Match unmatched albums";
+  if (mb.refresh) return "Updates from MusicBrainz";
+  const src = mb.source || "auto";
+  if (src === "all") return "Match across all sources";
+  if (src !== "auto") return `Match on ${SOURCE_NAMES[src] || src}`;
+  return matchActionLabel();
+}
+
+function waitingText() {
+  const src = mb.source || "auto";
+  if (src === "all") return "Searching all sources…";
+  if (src === "auto") {
+    const enabled = enabledCatalogs();
+    return enabled.length === 1 ? `Asking ${SOURCE_NAMES[enabled[0]]}…` : "Searching catalogs…";
+  }
+  return `Asking ${SOURCE_NAMES[src] || src}…`;
+}
 
 /** Open the match dialog for any set of files; ``release`` jumps straight to its review.
  *  ``refresh``: the files' own release fetched again, showing only what changed on MusicBrainz since. */
@@ -228,13 +275,12 @@ export function openMusicBrainzFor(target, { release = null, recordings = {}, on
   stopQueue(false);
   $("#mb-dialog").addEventListener("close", onMbDialogClose); // the same listener is only ever added once
   Object.assign(mb, {
-    stopped: false, target, source, query: { album: "", artist: "", link: "" }, results: null, error: null,
-    release: null, proposal: null, pairs: {}, fields: null, mode: "overwrite", cover: refresh ? "none" : "missing",
-    openGroups: new Set(), openFiles: new Set(), recordings: recordings || {}, sound: null, onWritten,
-    refresh, replaceHand: false, genres,
+    stopped: false, target, source, query: { album: "", artist: "", link: "" }, editedQuery: false,
+    sourceCache: new Map(), results: null, error: null, release: null, proposal: null, pairs: {}, fields: null,
+    mode: "overwrite", cover: refresh ? "none" : "missing", openGroups: new Set(), openFiles: new Set(),
+    recordings: recordings || {}, sound: null, onWritten, refresh, replaceHand: false, genres,
   });
-  $("#mb-title").textContent = refresh ? "Updates from MusicBrainz" : source !== "auto" ? `Match on ${SOURCE_NAMES[source]}`
-    : connectionOn("musicbrainz") ? "Match on MusicBrainz" : "Match album";
+  $("#mb-title").textContent = matchDialogTitle();
   openDialog($("#mb-dialog"));
   // Opened from somewhere to come back to (the Inbox): however this window closes, go back there.
   if (mb.offClose) $("#mb-dialog").removeEventListener("close", mb.offClose);
@@ -250,7 +296,19 @@ export function folderMatched() {
   return (state.folder?.tracks || []).some((t) => (t.tags?.musicbrainz_albumid || []).some((v) => v.trim()));
 }
 
-async function mbSearch(extra) {
+async function mbSearch(extra, { fresh = false } = {}) {
+  const src = mb.source || "auto";
+  const cacheKey = extra.release ? null : `${src}\0${extra.album || ""}\0${extra.artist || ""}`;
+  if (cacheKey && !fresh && mb.sourceCache?.has(cacheKey)) {
+    mbStop();
+    mb.stopped = false;
+    mb.error = null;
+    mb.needsAcoustID = false;
+    mb.release = null;
+    mb.results = mb.sourceCache.get(cacheKey);
+    renderMbSearch();
+    return;
+  }
   mbStop();
   const token = mb.token;
   const typed = JSON.stringify(mb.query);
@@ -261,9 +319,10 @@ async function mbSearch(extra) {
   mb.release = null;
   renderMbSearch();
   try {
-    const res = await mbAsk("/api/musicbrainz/search", { ...mb.target.body, ...extra, source: mb.source || "auto" });
+    const res = await mbAsk("/api/musicbrainz/search", { ...mb.target.body, ...extra, source: src });
     if (token !== mb.token) return;
     mb.results = res;
+    if (cacheKey) mb.sourceCache.set(cacheKey, res);
     if (!extra.release && typed === JSON.stringify(mb.query)) Object.assign(mb.query, { album: res.query.album, artist: res.query.artist });
     if (mbQueue.active) prefetchQueueNext(mbQueue.index + 1);
     // A pasted link names exactly one release: go straight to the review.
@@ -274,6 +333,15 @@ async function mbSearch(extra) {
   }
   mb.busy = false;
   renderMbSearch();
+}
+
+function switchSource(next) {
+  const cur = mb.source || "auto";
+  if (next === cur && !mb.error && !mb.stopped && !mb.busy) return;
+  mb.source = next;
+  $("#mb-title").textContent = matchDialogTitle();
+  const extra = mb.editedQuery ? { album: mb.query.album.trim(), artist: mb.query.artist.trim() } : {};
+  mbSearch(extra);
 }
 
 /** Identify by sound: fingerprint the files on the server, ask AcoustID what they are. */
@@ -353,9 +421,10 @@ const ownCover = (p) => {
   return f ? `/api/art?path=${encodeURIComponent(f.path)}&size=250` : null; // a thumbnail, not the original
 };
 
-/** "From Deezer": a match that isn't MusicBrainz's says where it's from. */
-export const sourceBadge = (c) => (c?.source && c.source !== "musicbrainz"
-  ? h("span", { class: `src-badge ${c.source}` }, { deezer: "From Deezer", itunes: "From iTunes", discogs: "From Discogs" }[c.source] || c.source) : null);
+/** "From Deezer": a match that isn't MusicBrainz's says where it's from (and MusicBrainz too when mixed). */
+export const sourceBadge = (c, showMusicBrainz = false) => (c?.source && (c.source !== "musicbrainz" || showMusicBrainz)
+  ? h("span", { class: `src-badge ${c.source}` },
+    { musicbrainz: "From MusicBrainz", deezer: "From Deezer", itunes: "From iTunes", discogs: "From Discogs" }[c.source] || c.source) : null);
 
 export function mbMeta(c) {
   // Any of these can be missing (an older inbox entry may hold only a release's ID, #4).
@@ -363,40 +432,63 @@ export function mbMeta(c) {
     .filter(Boolean).join("\u00a0· ");
 }
 
+function sourceTabs(enabled) {
+  if (mb.refresh || enabled.length < 2) return null;
+  const active = mb.source || "auto";
+  const tabs = [
+    { id: "auto", label: "Auto", icon: "spark", title: "MusicBrainz first, falling back to other enabled sources" },
+    { id: "all", label: "All", icon: "layers", title: "Search every enabled source and compare results side by side" },
+    ...enabled.map((id) => ({ id, label: SOURCE_NAMES[id], icon: id, title: `Search ${SOURCE_NAMES[id]} only` })),
+  ];
+  return h("div", { class: "mb-sources", role: "group", "aria-label": "Search source" },
+    tabs.map((tab) => h("button", {
+      type: "button",
+      class: `health-chip mb-source-chip${active === tab.id ? " on" : ""}`,
+      "aria-pressed": String(active === tab.id),
+      title: tab.title,
+      disabled: mb.busy === "sound",
+      onclick: () => switchSource(tab.id),
+    }, icon(tab.icon), tab.label)));
+}
+
 function renderMbSearch() {
   const body = $("#mb-body");
   const album = h("input", { type: "text", value: mb.query.album, dir: "auto", autocomplete: "off", spellcheck: "false", "aria-label": "Album" });
   const artist = h("input", { type: "text", value: mb.query.artist, dir: "auto", autocomplete: "off", spellcheck: "false", "aria-label": "Artist" });
   const link = h("input", { type: "text", value: mb.query.link, autocomplete: "off", spellcheck: "false", inputmode: "url",
-    placeholder: "MusicBrainz, Apple Music or Deezer link (or an iTunes ID)", "aria-label": "Release link from MusicBrainz, Apple Music or Deezer" });
+    placeholder: "MusicBrainz, Discogs, Apple Music or Deezer link (or ID)", "aria-label": "Release link from MusicBrainz, Discogs, Apple Music or Deezer" });
   for (const [input, key] of [[album, "album"], [artist, "artist"], [link, "link"]]) {
     input.addEventListener("input", () => { mb.query[key] = input.value; });
   }
   const search = (e) => {
     e.preventDefault();
-    mbSearch({ album: album.value.trim(), artist: artist.value.trim() });
+    mb.editedQuery = true;
+    mbSearch({ album: album.value.trim(), artist: artist.value.trim() }, { fresh: true });
   };
   const useLink = (e) => {
     e.preventDefault();
     if (link.value.trim()) mbSearch({ release: link.value.trim() });
   };
   const res = mb.results;
+  const enabled = enabledCatalogs();
+  const src = mb.source || "auto";
+  const singleSource = src !== "auto" && src !== "all";
   const waiting = (text) => h("div", { class: "loading mb-waiting" }, h("span", { role: "status" }, text),
     h("button", { class: "btn", type: "button", onclick: mbStopPressed }, "Stop"));
   let list;
-  const enabled = enabledCatalogs();
-  const multiCatalog = (!mb.source || mb.source === "auto") && enabled.length > 1;
   if (mb.busy === "sound") list = waiting("Listening to your songs, then asking AcoustID… (a few seconds per song)");
-  else if (mb.busy) list = waiting(mbQueue.active && multiCatalog ? "Searching catalogs…" : `Asking ${sourceName()}…`);
+  else if (mb.busy) list = waiting(waitingText());
   else if (mb.error) list = h("div", { class: "error-box" }, mb.error,
     mb.needsAcoustID ? h("button", { class: "btn mb-connect", type: "button", onclick: () => openSettings("connections", "acoustid-box") }, "Connect AcoustID") : null);
   else if (res && !res.candidates.length) {
     list = h("p", { class: "mb-empty" }, res.query.album || res.query.artist
-      ? (mb.source && mb.source !== "auto" ? `${SOURCE_NAMES[mb.source]} has nothing for this. Try fewer words.` : "No releases found. Try fewer words, or paste the release link from musicbrainz.org.")
+      ? (singleSource ? `${SOURCE_NAMES[src]} has nothing for this. Try fewer words.` : "No releases found. Try fewer words, or paste a release link.")
       : connectionOn("acoustid")
         ? "These songs have no album or artist yet. Type what to search for, or identify them by sound."
         : "These songs have no album or artist yet. Type what to search for above.");
   } else if (res) {
+    const sourcesInResults = new Set(res.candidates.map((c) => c.source || "musicbrainz"));
+    const showMbBadge = src === "all" || sourcesInResults.size > 1;
     list = h("div", { class: "mb-cands", role: "list" }, res.note ? h("p", { class: "hint mb-note" }, res.note) : null, res.candidates.map((c) => h("button", {
       type: "button", class: "mb-cand", role: "listitem", onclick: () => mbPick(c.id),
     },
@@ -407,7 +499,7 @@ function renderMbSearch() {
         h("span", { class: "mb-cand-meta" }, mbMeta(c)),
         c.heard != null ? h("span", { class: "mb-heard" }, c.heard === 1 ? `1 of your ${plural(res.total, "song")} is on it` : `${c.heard} of your ${plural(res.total, "song")} are on it`) : null,
         c.current ? h("span", { class: "mb-current" }, h("span", { class: "badge" }, "Your files use this release")) : null,
-        sourceBadge(c)),
+        sourceBadge(c, showMbBadge)),
       h("span", { class: "mb-cand-side" },
         h("span", { class: `mb-score ${c.score >= 85 ? "good" : c.score >= 60 ? "ok" : "low"}`, title: "How well this release fits these files" }, `${c.score}%`),
         h("span", { class: "mb-chev" }, icon("chevron"))))));
@@ -415,8 +507,8 @@ function renderMbSearch() {
   else if (mb.stopped) list = h("p", { class: "mb-empty" }, "Stopped. Search again whenever you like.");
   const sound = mb.sound;
   const unknown = sound ? sound.files.filter((f) => f.status !== "identified") : [];
-  const catalogOnly = mb.source && mb.source !== "auto";
-  const soundBox = connectionOn("acoustid") && !catalogOnly ? h("div", { class: "mb-sound" },
+  const canAcoustId = ["auto", "all", "musicbrainz"].includes(src);
+  const soundBox = connectionOn("acoustid") && canAcoustId ? h("div", { class: "mb-sound" },
     h("div", { class: "mb-sound-text" },
       h("strong", {}, "Identify by sound"),
       h("span", {}, sound
@@ -430,16 +522,17 @@ function renderMbSearch() {
     isPerson() || mbQueue.active ? null : h("p", { class: "hint mb-tidy" }, "Lots to match? ",
       h("button", { class: "link-btn", type: "button", onclick: () => openSettings("library", "set-care") }, "Auto-match"),
       " can work through your whole library by itself."),
+    sourceTabs(enabled),
     soundBox,
     h("form", { class: "mb-search", onsubmit: search },
       h("label", { class: "field" }, h("span", { class: "field-label" }, "Album"), album),
       h("label", { class: "field" }, h("span", { class: "field-label" }, "Artist"), artist),
       h("button", { class: "btn", type: "submit", disabled: mb.busy === "sound" }, icon("search"), "Search")),
-    catalogOnly ? null : h("form", { class: "mb-link", onsubmit: useLink },
+    h("form", { class: "mb-link", onsubmit: useLink },
       h("label", { class: "field" }, h("span", { class: "field-label" }, "Or paste a release link"), link),
       h("button", { class: "btn", type: "submit", disabled: mb.busy === "sound" }, "Use link")),
     list);
-  const creditKeys = catalogOnly ? [mb.source] : (enabled.length ? enabled : ["musicbrainz"]);
+  const creditKeys = singleSource ? [src] : (enabled.length ? enabled : ["musicbrainz"]);
   const creditLinks = creditKeys
     .map((k) => CATALOG_CREDITS[k])
     .filter(Boolean)

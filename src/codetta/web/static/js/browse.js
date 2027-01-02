@@ -11,7 +11,7 @@ import { bang, filterPlaceholder, roll, selectButtons, showMbLoading, syncRoll }
 import { openToolsMenu, renderFolderHead, renderFolders, renderTracks } from "./tools.js";
 import { closeEditor, confirmDiscard, fieldLabel, listParts, renderEditor } from "./editor.js";
 import { connectionOn } from "./setup.js";
-import { folderMatched, openMusicBrainz } from "./musicbrainz.js";
+import { enabledCatalogs, folderMatched, matchActionIcon, matchActionLabel, matchActionTitle, openMusicBrainz } from "./musicbrainz.js";
 import { cueBanner } from "./cue.js";
 import { syncSelectionTools } from "./selection.js";
 import { fetchYours, syncTabbar } from "./yours.js";
@@ -521,24 +521,31 @@ function openInHarmony() {
   window.open(`/api/harmony/open?${q}`, "_blank", "noopener");
 }
 
-/** "Match on MusicBrainz" ("Match" on phones), with a chevron for Deezer, iTunes, Discogs and Harmony (a split button). */
+/** "Match album" (or "Match on MusicBrainz" when MB is the only source), with a chevron for All sources, individual catalogs and Harmony. */
 export function mbFindButton(where) {
   const mbOn = connectionOn("musicbrainz");
-  const others = [["deezer", "Match on Deezer"], ["itunes", "Match on iTunes"], ["discogs", "Match on Discogs"]].filter(([s]) => connectionOn(s));
+  const enabled = enabledCatalogs();
+  const multi = enabled.length > 1;
+  const label = matchActionLabel();
+  const others = [["discogs", "Match on Discogs"], ["deezer", "Match on Deezer"], ["itunes", "Match on iTunes"]].filter(([s]) => connectionOn(s));
   const main = h("button", {
     class: "mb-find-inner", type: "button", onclick: () => openMusicBrainz(),
-    "aria-label": mbOn ? "Match on MusicBrainz" : "Match album",
-    title: mbOn ? "Find this album on MusicBrainz and review its tags before writing them" : "Find this album's details and review them before writing",
-  }, icon("musicbrainz"),
-  h("span", { class: "mb-find-long" }, mbOn ? "Match on MusicBrainz" : "Match album"), h("span", { class: "mb-find-short" }, "Match"));
+    "aria-label": label,
+    title: matchActionTitle(),
+  }, icon(matchActionIcon()),
+  h("span", { class: "mb-find-long" }, label), h("span", { class: "mb-find-short" }, "Match"));
   const more = h("button", {
-    class: "mb-find-more", type: "button", "aria-label": "Match somewhere else", "aria-haspopup": "menu",
-    title: "Match on another catalogue instead, or add the album to MusicBrainz with Harmony",
+    class: "mb-find-more", type: "button", "aria-label": "Choose match source", "aria-haspopup": "menu",
+    title: "Choose a specific catalogue, search all sources, or open in Harmony",
     onclick: (e) => openToolsMenu(e.currentTarget, [
-      mbOn ? { icon: "musicbrainz", label: "Match on MusicBrainz", run: () => openMusicBrainz() } : null,
+      multi ? { icon: "spark", label: "Match album (auto)", run: () => openMusicBrainz({ source: "auto" }),
+        title: "Try MusicBrainz first, falling back to other enabled sources" } : null,
+      multi ? { icon: "layers", label: "Search all sources", run: () => openMusicBrainz({ source: "all" }),
+        title: "Compare results from every enabled source side by side" } : null,
+      mbOn ? { icon: "musicbrainz", label: "Match on MusicBrainz", run: () => openMusicBrainz({ source: "musicbrainz" }) } : null,
       mbOn && folderMatched() ? { icon: "refresh", label: "Check for updates", run: () => openMusicBrainz({ refresh: true }),
         title: "See what changed on MusicBrainz since this album was tagged, and update it" } : null,
-      ...others.map(([s, label]) => ({ icon: s, label, run: () => openMusicBrainz({ source: s }) })),
+      ...others.map(([s, sLabel]) => ({ icon: s, label: sLabel, run: () => openMusicBrainz({ source: s }) })),
       { icon: "upload", label: "Open in Harmony", group: "Not on MusicBrainz?", run: openInHarmony,
         title: "Harmony gathers the album from Deezer, Apple Music, Spotify and others so you can add it to MusicBrainz" },
     ].filter(Boolean)),

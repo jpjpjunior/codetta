@@ -349,3 +349,47 @@ def test_a_duo_is_found_through_each_credited_artist():
         found = Catalogs(fake, lambda s: True).search(album, "pisty & SARVIA", only="itunes")
         assert [r["title"] for r in found] == ["ABBA VATER"], album
         assert not any("id=11" in u for u in fake.urls)  # "Posty" is someone else: never looked through
+
+
+def test_musicbrainz_only_never_falls_back_to_other_catalogs(album_dir, tmp_path):  # noqa: F811
+    c, fake, _ = make(album_dir, tmp_path, {"musicbrainz": True, "deezer": True, "itunes": True},
+                      mb=FakeMB(search=[]))
+    res = c.post("/api/musicbrainz/search", json={"folder": FOLDER, "source": "musicbrainz"})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["candidates"] == [] and data["query"]["source"] == "musicbrainz"
+    assert fake.urls == []  # Deezer and iTunes were never asked
+    c.put("/api/connections", json={"enabled": {"musicbrainz": False, "deezer": True}})
+    assert c.post("/api/musicbrainz/search", json={"folder": FOLDER, "source": "musicbrainz"}).status_code == 403
+    c.__exit__(None, None, None)
+
+    # When MusicBrainz is down, explicit musicbrainz-only returns 502 instead of falling back.
+    c2, fake2, _ = make(album_dir, tmp_path / "down", {"musicbrainz": True, "itunes": True},
+                        mb=FakeMB(error=ProviderError("MusicBrainz is busy right now.")))
+    assert c2.post("/api/musicbrainz/search", json={"folder": FOLDER, "source": "musicbrainz"}).status_code == 502
+    assert fake2.urls == []
+    c2.__exit__(None, None, None)
+
+
+def test_search_all_sources_queries_musicbrainz_and_catalogs_together(album_dir, tmp_path):  # noqa: F811
+    c, fake, _ = make(album_dir, tmp_path, {"musicbrainz": True, "deezer": True, "itunes": True})
+    res = c.post("/api/musicbrainz/search", json={"folder": FOLDER, "source": "all"})
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["query"]["source"] == "all"
+    sources = {cand["source"] for cand in data["candidates"]}
+    assert sources == {"musicbrainz", "deezer", "itunes"}
+    assert any("deezer.com" in u for u in fake.urls) and any("itunes.apple.com" in u for u in fake.urls)
+    c.__exit__(None, None, None)
+
+
+def test_pasted_release_link_works_from_any_source_tab(album_dir, tmp_path):  # noqa: F811
+    c, _, _ = make(album_dir, tmp_path, {"musicbrainz": True, "deezer": True, "itunes": True})
+    r = c.post("/api/musicbrainz/search", json={
+        "folder": FOLDER, "source": "deezer",
+        "release": "https://music.apple.com/us/album/x/1440857781",
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["candidates"][0]["id"] == "itunes:1440857781"
+    c.__exit__(None, None, None)
+

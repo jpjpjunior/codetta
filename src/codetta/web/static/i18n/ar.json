@@ -4131,6 +4131,26 @@
   "Old DISCNUMBER tag": "وسم DISCNUMBER القديم",
   "Old DISCTOTAL tag": "وسم DISCTOTAL القديم",
   "Old TOTALDISCS tag": "وسم TOTALDISCS القديم",
-  "Classical (work & movement)": "الموسيقى الكلاسيكية (العمل والحركة)"
+  "Classical (work & movement)": "الموسيقى الكلاسيكية (العمل والحركة)",
+  "Match album (auto)": "مطابقة الألبوم (تلقائي)",
+  "Search all sources": "البحث في كل المصادر",
+  "Match across all sources": "المطابقة عبر كل المصادر",
+  "Choose match source": "اختر مصدر المطابقة",
+  "Choose a specific catalogue, search all sources, or open in Harmony": "اختر كتالوجًا محددًا، أو ابحث في كل المصادر، أو افتح في Harmony",
+  "Try MusicBrainz first, falling back to other enabled sources": "جرّب MusicBrainz أولًا، ثم انتقل إلى المصادر المفعّلة الأخرى",
+  "Compare results from every enabled source side by side": "قارن النتائج من كل مصدر مفعّل جنبًا إلى جنب",
+  "Find this album automatically (MusicBrainz first, then other enabled sources) and review its tags before writing": "ابحث عن هذا الألبوم تلقائيًا (MusicBrainz أولًا، ثم المصادر المفعّلة الأخرى) وراجع وسومه قبل الكتابة",
+  "Searching all sources…": "جارٍ البحث في كل المصادر…",
+  "Search source": "مصدر البحث",
+  "Auto": "تلقائي",
+  "All sources": "كل المصادر",
+  "From MusicBrainz": "من MusicBrainz",
+  "MusicBrainz first, falling back to other enabled sources": "MusicBrainz أولًا، مع الرجوع إلى المصادر المفعّلة الأخرى",
+  "Search every enabled source and compare results side by side": "ابحث في كل مصدر مفعّل وقارن النتائج جنبًا إلى جنب",
+  "Search {x} only": "البحث في {x} فقط",
+  "MusicBrainz, Discogs, Apple Music or Deezer link (or ID)": "رابط MusicBrainz أو Discogs أو Apple Music أو Deezer (أو المعرّف)",
+  "Release link from MusicBrainz, Discogs, Apple Music or Deezer": "رابط الإصدار من MusicBrainz أو Discogs أو Apple Music أو Deezer",
+  "No releases found. Try fewer words, or paste a release link.": "لم يُعثر على إصدارات. جرّب كلمات أقل، أو الصق رابط إصدار.",
+  "Tagged {x} from {y}. Undo is in Activity.": "تم وسم {x} من {y}. التراجع متاح في النشاط."
  }
 }

@@ -872,8 +872,9 @@ class MBSearchIn(MBTarget):
     album: str = Field("", max_length=500)
     artist: str = Field("", max_length=500)
     release: str = Field("", max_length=500)  # a release link or ID instead of a search
-    # "auto": MusicBrainz first, Deezer / iTunes when it has nothing good. Or just one of those two.
-    source: Literal["auto", "deezer", "itunes", "discogs"] = "auto"
+    # "auto": MusicBrainz first, falling back to other enabled catalogs when it has nothing good;
+    # "all": query MusicBrainz and every other enabled catalog together; or one specific source only.
+    source: Literal["auto", "all", "musicbrainz", "deezer", "itunes", "discogs"] = "auto"
 
 
 class MBProposalIn(MBTarget):

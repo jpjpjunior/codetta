@@ -311,8 +311,12 @@ def register(app, shared) -> None:
         artist = body.artist.strip() or most_common(f.albumartist or f.artist for f in infos)
         current = most_common(f.albumid for f in infos if MBID_RE.match(f.albumid))
         manual = bool(body.album.strip() or body.artist.strip())
-        if body.source != "auto":
+        if body.source in ("deezer", "itunes", "discogs") and not body.release.strip():
             return catalog_only_search(body.source, infos, album, artist, len(rels), manual=manual)
+        mb_only = body.source == "musicbrainz"
+        search_all = body.source == "all"
+        if mb_only and not body.release.strip():
+            require_connection("musicbrainz")
         mb_error = None
         found = []
         # One loose song with no album tag (a single download, a YouTube rip): look for the song,
@@ -327,11 +331,13 @@ def register(app, shared) -> None:
             if t:
                 song = (t, a)
                 artist = a
-        if song and connections.enabled("musicbrainz"):
+        if song and connections.enabled("musicbrainz") and not search_all:
             try:
                 hits = song_releases(mb.search_recordings(*song), song[0], song[1], infos[0].duration,
                                      prefer=lambda c: edition_fit(c, editions.prefs, 1))
             except ProviderError as exc:
+                if mb_only:
+                    raise HTTPException(502, str(exc)) from exc
                 hits, mb_error = [], str(exc)
             if hits:
                 rel0, rec0 = better_edition(hits[0]["release"], hits[0]["recording"], song[0], infos[0].duration)
@@ -341,7 +347,10 @@ def register(app, shared) -> None:
                     c = summarize(hit["release"])
                     c.update(score=hit["score"], current=False, single=True)
                     candidates.append(c)
-                return {"query": {"album": "", "artist": song[1], "title": song[0], "files": 1}, "current": None,
+                q = {"album": "", "artist": song[1], "title": song[0], "files": 1}
+                if body.source != "auto":
+                    q["source"] = body.source
+                return {"query": q, "current": None,
                         "candidates": candidates, "recordings": {infos[0].path: _unique([h["recording"] for h in hits])},
                         "note": None}
         if song:
@@ -389,9 +398,9 @@ def register(app, shared) -> None:
                     except ProviderError:
                         pass
         except ProviderError as exc:
-            if not catalogs.available() or body.release.strip():
+            if mb_only or not catalogs.available() or body.release.strip():
                 raise HTTPException(502, str(exc)) from exc
-            mb_error = str(exc)  # MusicBrainz is down: Deezer / iTunes can still answer
+            mb_error = str(exc)  # MusicBrainz is down: Deezer / iTunes / Discogs can still answer
         candidates = []
         for r in found:
             c = summarize(r)
@@ -443,9 +452,10 @@ def register(app, shared) -> None:
 
         catno_fallback = "" if manual else most_common(f.catalognumber for f in infos if normalize_catno(f.catalognumber))
         barcode_fallback = "" if manual else fs.barcode
-        if not body.release.strip() and catalogs.available() and (album or artist or barcode_fallback or catno_fallback) \
-                and (not candidates or max(c["score"] for c in candidates) < 70):
-            # Fallback: MusicBrainz is off, down, has nothing, or nothing it has fits well.
+        if not mb_only and not body.release.strip() and catalogs.available() and (album or artist or barcode_fallback or catno_fallback) \
+                and (search_all or not candidates or max(c["score"] for c in candidates) < 70):
+            # Fallback (in "auto"): MusicBrainz is off, down, has nothing, or nothing it has fits well.
+            # In "all": always query every other enabled catalog alongside MusicBrainz.
             try:
                 for r in catalogs.search(album, artist, barcode=barcode_fallback, catno=catno_fallback):
                     c = summarize(r)
@@ -466,8 +476,11 @@ def register(app, shared) -> None:
                     padded_date(c["date"]),
                 )
             candidates.sort(key=_rank)
-            candidates = candidates[:15]
-        return {"query": {"album": album, "artist": artist, "files": len(rels)}, "current": current or None,
+            candidates = candidates[:20 if search_all else 15]
+        q = {"album": album, "artist": artist, "files": len(rels)}
+        if body.source != "auto":
+            q["source"] = body.source
+        return {"query": q, "current": current or None,
                 "candidates": candidates, "recordings": {}, "note": f"MusicBrainz didn't answer ({mb_error}), so these come from other sources." if mb_error else None}
 
     HARMONY = "https://harmony.pulsewidth.org.uk/release"
